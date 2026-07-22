@@ -65,5 +65,5 @@ Edit `BaseTrimmer/Scripts/config.lua`:
 
 ## Credits & License
 
-Made by **<AdAstra>**. Built with UE4SS.
+Made by SirAdAstra. Built with UE4SS.  
 License: MIT.
