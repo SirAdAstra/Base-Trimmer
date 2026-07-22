@@ -1,0 +1,318 @@
+local Config = require("config")
+local Mpc = {}
+
+local kml, mpcObj, krl, rtObj, brushObj, gps
+local diagOnce = false
+local resolvedOnce = false
+local drawErrOnce = false
+local endErrOnce = false
+local clearErrOnce = false
+local lastCX, lastCY
+local haveWindow = false
+
+local BLEND_ADDITIVE = 3
+
+local function log(m)
+    if Config.DEBUG then print(Config.PREFIX .. " " .. m .. "\n") end
+end
+
+local function findByName(cls, wantName, out)
+    local all = FindAllOf(cls) or {}
+    for _, c in ipairs(all) do
+        pcall(function()
+            if c:IsValid() and c:GetFName():ToString() == wantName then out.v = c end
+        end)
+    end
+end
+
+local function pkgOf(p) return (p:match("^(.-)%.[^%./]+$")) or p end
+
+local function ensureLoaded(fullPath)
+    pcall(function()
+        if type(LoadAsset) == "function" then
+            LoadAsset(pkgOf(fullPath))
+            LoadAsset(fullPath)
+        end
+    end)
+end
+
+local function resolve()
+    if not kml or not kml:IsValid() then
+        kml = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
+    end
+    if not krl or not krl:IsValid() then
+        krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+    end
+    if not mpcObj or not mpcObj:IsValid() then
+        mpcObj = StaticFindObject(Config.MPC_PATH)
+        if not mpcObj or not mpcObj:IsValid() then
+            ensureLoaded(Config.MPC_PATH)
+            mpcObj = StaticFindObject(Config.MPC_PATH)
+        end
+        if not mpcObj or not mpcObj:IsValid() then
+            local want = Config.MPC_PATH:match("([^/.]+)%.") or "MPC_LavenderMask"
+            local o = {}; findByName("MaterialParameterCollection", want, o); mpcObj = o.v
+        end
+    end
+    if not rtObj or not rtObj:IsValid() then
+        rtObj = StaticFindObject(Config.RT_PATH)
+        if not rtObj or not rtObj:IsValid() then
+            ensureLoaded(Config.RT_PATH)
+            rtObj = StaticFindObject(Config.RT_PATH)
+        end
+        if not rtObj or not rtObj:IsValid() then
+            local want = Config.RT_PATH:match("([^/.]+)%.") or "RT_LavenderMask"
+            local o = {}; findByName("TextureRenderTarget2D", want, o); rtObj = o.v
+        end
+    end
+    if not brushObj or not brushObj:IsValid() then
+        brushObj = StaticFindObject(Config.RT_BRUSH_PATH)
+        if not brushObj or not brushObj:IsValid() then
+            ensureLoaded(Config.RT_BRUSH_PATH)
+            brushObj = StaticFindObject(Config.RT_BRUSH_PATH)
+        end
+        if not brushObj or not brushObj:IsValid() then
+            local want = Config.RT_BRUSH_PATH:match("([^/.]+)%.") or "T_StampBrush"
+            local o = {}; findByName("Texture2D", want, o); brushObj = o.v
+        end
+    end
+
+    local ok = kml and kml:IsValid() and krl and krl:IsValid()
+        and mpcObj and mpcObj:IsValid() and rtObj and rtObj:IsValid()
+        and brushObj and brushObj:IsValid()
+    if ok then
+        if not resolvedOnce then
+            resolvedOnce = true
+            log("[RT] all assets found - stamping active")
+        end
+    elseif not diagOnce then
+        diagOnce = true
+        log("[RT][diag] LoadAsset available: " .. tostring(type(LoadAsset) == "function"))
+        log("[RT][diag] KismetMaterialLibrary=" .. tostring(kml and kml:IsValid()))
+        log("[RT][diag] KismetRenderingLibrary=" .. tostring(krl and krl:IsValid()))
+        log("[RT][diag] MPC=" .. tostring(mpcObj and mpcObj:IsValid()) .. " (" .. Config.MPC_PATH .. ")")
+        log("[RT][diag] RenderTarget=" .. tostring(rtObj and rtObj:IsValid()) .. " (" .. Config.RT_PATH .. ")")
+        log("[RT][diag] BrushTexture=" .. tostring(brushObj and brushObj:IsValid()) .. " (" .. Config.RT_BRUSH_PATH .. ")")
+    end
+    return ok
+end
+
+local function localPawn()
+    local ctx = FindFirstOf("PlayerController") or FindFirstOf("PalPlayerCharacter")
+    if ctx and ctx:IsValid() then
+        if not gps or not gps:IsValid() then
+            gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+        end
+        if gps and gps:IsValid() then
+            local pawn
+            pcall(function() pawn = gps:GetPlayerPawn(ctx, 0) end)
+            if pawn and pawn:IsValid() then return pawn end
+        end
+    end
+    local pc = FindFirstOf("PalPlayerCharacter")
+    if pc and pc:IsValid() then return pc end
+    return nil
+end
+
+local function worldCtx()
+    local p = localPawn()
+    if p then return p end
+    return FindFirstOf("PalPlayerController") or FindFirstOf("PlayerController")
+end
+
+local function playerXY()
+    local p = localPawn()
+    if p then
+        local l = p:K2_GetActorLocation()
+        return l.X, l.Y
+    end
+    return nil
+end
+
+local function isBuildActor(a)
+    if not a:IsValid() then return false end
+    local c = a:GetClass()
+    if not c or not c:IsValid() then return false end
+    return c:GetFullName():find(Config.BUILD_PATH_MATCH, 1, true) ~= nil
+end
+
+local function actorBox(a)
+    local cx, cy, yaw = nil, nil, 0.0
+    pcall(function()
+        local l = a:K2_GetActorLocation()
+        cx, cy = l.X, l.Y
+    end)
+    pcall(function()
+        local r = a:K2_GetActorRotation()
+        if r and r.Yaw then yaw = r.Yaw end
+    end)
+
+    local hx, hy
+    pcall(function()
+        local box = a.CheckOverlapCollision
+        if box and box:IsValid() then
+            local ext = box.BoxExtent
+            if ext and ext.X then hx, hy = math.abs(ext.X), math.abs(ext.Y) end
+            local bl = box:K2_GetComponentLocation()
+            if bl and bl.X then cx, cy = bl.X, bl.Y end
+        end
+    end)
+    if hx and hx > 1 and cx then
+        return cx, cy, hx, hy, yaw
+    end
+
+    local ox, oy, ex, ey
+    local ok = pcall(function()
+        local origin, extent = {}, {}
+        a:GetActorBounds(false, origin, extent)
+        if origin.X and extent.X then
+            ox, oy = origin.X, origin.Y
+            ex, ey = math.abs(extent.X), math.abs(extent.Y)
+        end
+    end)
+    if ok and ox and ex and ex > 1 then return ox, oy, ex, ey, 0.0 end
+
+    local h = Config.MPC_BUILDING_HALFSIZE or 150.0
+    return cx or 0.0, cy or 0.0, h, h, 0.0
+end
+
+local function writeWindowToMpc(wc, minx, miny, size)
+    pcall(function()
+        kml:SetVectorParameterValue(wc, mpcObj, FName(Config.MPC_RTORIGIN_PARAM),
+            { R = minx, G = miny, B = 0.0, A = 0.0 })
+    end)
+    pcall(function()
+        kml:SetScalarParameterValue(wc, mpcObj, FName(Config.MPC_RTSIZE_PARAM), size)
+    end)
+end
+
+local function runGameThread(fn)
+    if type(ExecuteInGameThread) == "function" then
+        ExecuteInGameThread(fn)
+    else
+        fn()
+    end
+end
+
+local function drawStamps(wc, minx, miny, size)
+  runGameThread(function()
+    local res   = Config.RT_RESOLUTION
+    local scale = res / size
+    local pad   = Config.RT_BRUSH_PAD or 0.0
+
+    local okClear, errClear = pcall(function()
+        krl:ClearRenderTarget2D(wc, rtObj, { R = 0.0, G = 0.0, B = 0.0, A = 0.0 })
+    end)
+    if not okClear and not clearErrOnce then
+        clearErrOnce = true
+        log("[RT][clear] ClearRenderTarget2D error: " .. tostring(errClear))
+    end
+
+    local Canvas, Ctx
+    local pC, pS, pX = {}, {}, {}
+    local okBegin, errBegin = pcall(function()
+        local r1, _, r3 = krl:BeginDrawCanvasToRenderTarget(wc, rtObj, pC, pS, pX)
+        Canvas = (type(pC) == "table" and type(pC.Canvas) == "userdata") and pC.Canvas
+              or (type(r1) == "userdata" and r1) or nil
+        Ctx = (type(pX) == "table" and pX.Context ~= nil) and pX.Context
+           or (r3 ~= nil and r3) or pX
+    end)
+    if not okBegin or Canvas == nil then
+        log("[RT] BeginDrawCanvasToRenderTarget returned no Canvas - skipped (error: "
+            .. tostring(errBegin) .. ")")
+        return
+    end
+
+    local list = FindAllOf(Config.NOTIFY_CLASS) or {}
+    if #list == 0 then list = FindAllOf("Actor") or {} end
+    local maxx, maxy = minx + size, miny + size
+    local drawn = 0
+    local rotSign = Config.RT_STAMP_ROT_SIGN or 1.0
+    for _, a in ipairs(list) do
+        local okDraw, errDraw = pcall(function()
+            if not isBuildActor(a) then return end
+            local cx, cy, hx, hy, yaw = actorBox(a)
+            local rr = math.max(hx, hy) + pad
+            if cx + rr < minx or cx - rr > maxx or cy + rr < miny or cy - rr > maxy then
+                return
+            end
+            local pw = (2 * hx + 2 * pad) * scale
+            local ph = (2 * hy + 2 * pad) * scale
+            local pxc = (cx - minx) * scale
+            local pyc = (cy - miny) * scale
+            local px = pxc - pw * 0.5
+            local py = pyc - ph * 0.5
+            Canvas:K2_DrawTexture(
+                brushObj,
+                { X = px, Y = py }, { X = pw, Y = ph },
+                { X = 0.0, Y = 0.0 }, { X = 1.0, Y = 1.0 },
+                { R = 1.0, G = 1.0, B = 1.0, A = 1.0 },
+                BLEND_ADDITIVE, yaw * rotSign, { X = 0.5, Y = 0.5 })
+            drawn = drawn + 1
+        end)
+        if not okDraw and not drawErrOnce then
+            drawErrOnce = true
+            log("[RT][draw] K2_DrawTexture error: " .. tostring(errDraw))
+        end
+    end
+
+    local okEnd, errEnd = pcall(function() krl:EndDrawCanvasToRenderTarget(wc, Ctx) end)
+    if not okEnd and not endErrOnce then
+        endErrOnce = true
+        log("[RT][end] EndDrawCanvasToRenderTarget error: " .. tostring(errEnd))
+    end
+    log(string.format("[RT] stamps drawn: %d (window %.0f uu @ %.0f,%.0f)",
+        drawn, size, minx + size * 0.5, miny + size * 0.5))
+  end)
+end
+
+local function redraw()
+    if not Config.MPC_MASK_ENABLED then return end
+    local ok, err = pcall(function()
+        if not resolve() then return end
+        local wc = worldCtx()
+        if not wc then return end
+        local px, py = playerXY()
+        if not px then return end
+
+        local size = Config.RT_WORLD_SIZE
+        local minx = px - size * 0.5
+        local miny = py - size * 0.5
+
+        writeWindowToMpc(wc, minx, miny, size)
+        drawStamps(wc, minx, miny, size)
+
+        lastCX, lastCY = px, py
+        haveWindow = true
+    end)
+    if not ok then log("[RT] error: " .. tostring(err)) end
+end
+
+function Mpc.rebuild()
+    redraw()
+end
+
+function Mpc.tick()
+    if not Config.MPC_MASK_ENABLED then return end
+    if not haveWindow then redraw(); return end
+    local px, py = playerXY()
+    if not px then return end
+    local dx, dy = px - lastCX, py - lastCY
+    local th = Config.RT_RECENTER_THRESHOLD
+    if (dx * dx + dy * dy) > (th * th) then
+        redraw()
+    end
+end
+
+function Mpc.reset()
+    kml, mpcObj, krl, rtObj, brushObj, gps = nil, nil, nil, nil, nil, nil
+    diagOnce = false
+    resolvedOnce = false
+    drawErrOnce = false
+    endErrOnce = false
+    clearErrOnce = false
+    haveWindow = false
+    lastCX, lastCY = nil, nil
+end
+
+return Mpc
