@@ -7,8 +7,10 @@ local resolvedOnce = false
 local drawErrOnce = false
 local endErrOnce = false
 local clearErrOnce = false
-local lastCX, lastCY
+local winCX, winCY
 local haveWindow = false
+local footprints = {}
+local active = true
 
 local BLEND_ADDITIVE = 3
 
@@ -50,7 +52,7 @@ local function resolve()
             mpcObj = StaticFindObject(Config.MPC_PATH)
         end
         if not mpcObj or not mpcObj:IsValid() then
-            local want = Config.MPC_PATH:match("([^/.]+)%.") or "MPC_LavenderMask"
+            local want = Config.MPC_PATH:match("([^/.]+)%.") or "MPC_FoliageMask"
             local o = {}; findByName("MaterialParameterCollection", want, o); mpcObj = o.v
         end
     end
@@ -61,7 +63,7 @@ local function resolve()
             rtObj = StaticFindObject(Config.RT_PATH)
         end
         if not rtObj or not rtObj:IsValid() then
-            local want = Config.RT_PATH:match("([^/.]+)%.") or "RT_LavenderMask"
+            local want = Config.RT_PATH:match("([^/.]+)%.") or "RT_FoliageMask"
             local o = {}; findByName("TextureRenderTarget2D", want, o); rtObj = o.v
         end
     end
@@ -196,6 +198,11 @@ end
 
 local function drawStamps(wc, minx, miny, size)
   runGameThread(function()
+    if not active then return end
+    if not (wc and wc:IsValid()) then return end
+    if not (krl and krl:IsValid() and rtObj and rtObj:IsValid()
+            and brushObj and brushObj:IsValid()) then return end
+
     local res   = Config.RT_RESOLUTION
     local scale = res / size
     local pad   = Config.RT_BRUSH_PAD or 0.0
@@ -223,15 +230,12 @@ local function drawStamps(wc, minx, miny, size)
         return
     end
 
-    local list = FindAllOf(Config.NOTIFY_CLASS) or {}
-    if #list == 0 then list = FindAllOf("Actor") or {} end
     local maxx, maxy = minx + size, miny + size
     local drawn = 0
     local rotSign = Config.RT_STAMP_ROT_SIGN or 1.0
-    for _, a in ipairs(list) do
+    for _, f in ipairs(footprints) do
         local okDraw, errDraw = pcall(function()
-            if not isBuildActor(a) then return end
-            local cx, cy, hx, hy, yaw = actorBox(a)
+            local cx, cy, hx, hy, yaw = f.cx, f.cy, f.hx, f.hy, f.yaw
             local rr = math.max(hx, hy) + pad
             if cx + rr < minx or cx - rr > maxx or cy + rr < miny or cy - rr > maxy then
                 return
@@ -266,42 +270,86 @@ local function drawStamps(wc, minx, miny, size)
   end)
 end
 
-local function redraw()
-    if not Config.MPC_MASK_ENABLED then return end
+local function refreshFootprints()
+    local list = FindAllOf(Config.NOTIFY_CLASS) or {}
+    if #list == 0 then list = FindAllOf("Actor") or {} end
+    local fp = {}
+    for _, a in ipairs(list) do
+        pcall(function()
+            if not isBuildActor(a) then return end
+            local cx, cy, hx, hy, yaw = actorBox(a)
+            fp[#fp + 1] = { cx = cx, cy = cy, hx = hx, hy = hy, yaw = yaw }
+        end)
+    end
+    footprints = fp
+end
+
+local function needRedraw(px, py, size)
+    local half = size * 0.5
+    if not haveWindow then
+        for _, f in ipairs(footprints) do
+            if math.abs(f.cx - px) <= half and math.abs(f.cy - py) <= half then
+                return true
+            end
+        end
+        return false
+    end
+    local wmnx, wmny = winCX - half, winCY - half
+    local wmxx, wmxy = winCX + half, winCY + half
+    for _, f in ipairs(footprints) do
+        if math.abs(f.cx - px) <= half and math.abs(f.cy - py) <= half then
+            local m = math.max(f.hx, f.hy) + (Config.RT_BRUSH_PAD or 0.0)
+            if f.cx - m < wmnx or f.cx + m > wmxx or f.cy - m < wmny or f.cy + m > wmxy then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function redrawAt(cx, cy)
+    local wc = worldCtx()
+    if not wc then return end
+    local size = Config.RT_WORLD_SIZE
+    local minx, miny = cx - size * 0.5, cy - size * 0.5
+    writeWindowToMpc(wc, minx, miny, size)
+    drawStamps(wc, minx, miny, size)
+    winCX, winCY = cx, cy
+    haveWindow = true
+end
+
+function Mpc.rebuild()
+    if not Config.MPC_MASK_ENABLED or not active then return end
     local ok, err = pcall(function()
         if not resolve() then return end
-        local wc = worldCtx()
-        if not wc then return end
+        refreshFootprints()
         local px, py = playerXY()
         if not px then return end
-
-        local size = Config.RT_WORLD_SIZE
-        local minx = px - size * 0.5
-        local miny = py - size * 0.5
-
-        writeWindowToMpc(wc, minx, miny, size)
-        drawStamps(wc, minx, miny, size)
-
-        lastCX, lastCY = px, py
-        haveWindow = true
+        redrawAt(px, py)
     end)
     if not ok then log("[RT] error: " .. tostring(err)) end
 end
 
-function Mpc.rebuild()
-    redraw()
+function Mpc.tick()
+    if not Config.MPC_MASK_ENABLED or not active then return end
+    local ok, err = pcall(function()
+        if not resolve() then return end
+        local px, py = playerXY()
+        if not px then return end
+        local size = Config.RT_WORLD_SIZE
+        if needRedraw(px, py, size) then
+            redrawAt(px, py)
+        end
+    end)
+    if not ok then log("[RT] error: " .. tostring(err)) end
 end
 
-function Mpc.tick()
-    if not Config.MPC_MASK_ENABLED then return end
-    if not haveWindow then redraw(); return end
-    local px, py = playerXY()
-    if not px then return end
-    local dx, dy = px - lastCX, py - lastCY
-    local th = Config.RT_RECENTER_THRESHOLD
-    if (dx * dx + dy * dy) > (th * th) then
-        redraw()
-    end
+function Mpc.setActive(v)
+    active = v and true or false
+end
+
+function Mpc.playerXY()
+    return playerXY()
 end
 
 function Mpc.reset()
@@ -312,7 +360,8 @@ function Mpc.reset()
     endErrOnce = false
     clearErrOnce = false
     haveWindow = false
-    lastCX, lastCY = nil, nil
+    winCX, winCY = nil, nil
+    footprints = {}
 end
 
 return Mpc

@@ -20,10 +20,10 @@ Config.FOLIAGE_COMPONENT_CLASS = "HierarchicalInstancedStaticMeshComponent"
 -- blacklist substring (case-insensitive)
 Config.MESH_WHITELIST = {
     "grass", "flower", "weed", "mushroom", "plant", "fern", "clover", "reed",
-    "lavender", "meadow", "petal", "dandelion", "daisy",
+    "lavender", "meadow", "petal", "dandelion", "daisy", "bush",
 }
 Config.MESH_BLACKLIST = {
-    "tree", "rock", "stone", "ore", "log", "bush", "berry", "trunk", "wood",
+    "rock", "stone", "ore", "log", "berry", "trunk", "wood",
     "cliff", "boulder", "stump", "palm", "pine",
 }
 
@@ -36,21 +36,21 @@ Config.INIT_DEBOUNCE_MS = 30000   -- ignore duplicate world-enter within this wi
 Config.CACHE_TTL_MS     = 5000    -- foliage component cache TTL
 Config.RESWEEP_DELAYS_MS = { 20000, 45000, 90000 }  -- extra passes for late tiles
 
--- Throttle: process BATCH_SIZE builds per tick every THROTTLE_MS. Kept gentle -
--- mass RemoveInstance during streaming can crash the engine.
-Config.THROTTLE_MS = 200
-Config.BATCH_SIZE  = 1
+-- Teleport / fast-travel handling
+Config.TELEPORT_DIST     = 10000.0
+Config.TELEPORT_DELAY_MS = 4000
 
--- Lavender mask via RENDER TARGET stamp. The feeder stamps each
--- build footprint into a top-down RT window around the local player; the
--- lavender material samples the RT and clips Opacity Mask under structures.
+-- Throttle: process BATCH_SIZE builds per tick every THROTTLE_MS
+Config.THROTTLE_MS = 200
+Config.BATCH_SIZE  = 2
+
 Config.MPC_MASK_ENABLED   = true  -- master flag for the whole mask path
 
-Config.MPC_PATH           = "/Game/Pal/Material/Stage/bush_grass/b00/MPC_LavenderMask.MPC_LavenderMask"
+Config.MPC_PATH           = "/Game/Pal/Material/Stage/bush_grass/b00/MPC_FoliageMask.MPC_FoliageMask"
 Config.MPC_RTORIGIN_PARAM = "RTOrigin"   -- Vector: R=MinX, G=MinY (window lower-left, uu)
 Config.MPC_RTSIZE_PARAM   = "RTSize"     -- Scalar: window side in uu
 
-Config.RT_PATH            = "/Game/Pal/Material/Stage/bush_grass/b00/RT_LavenderMask.RT_LavenderMask"
+Config.RT_PATH            = "/Game/Pal/Material/Stage/bush_grass/b00/RT_FoliageMask.RT_FoliageMask"
 Config.RT_BRUSH_PATH      = "/Game/Pal/Material/Stage/bush_grass/b00/T_StampBrush.T_StampBrush"
 Config.RT_RESOLUTION      = 2048      -- MUST match the RT asset size (px)
 Config.RT_WORLD_SIZE      = 25600.0   -- window side in uu (256 m)

@@ -11,6 +11,10 @@ local hooksBound   = false
 local workerBound  = false
 local maskTickBound = false
 
+local sweepExisting, scheduleSweeps  -- forward declarations
+
+local worldActive = false
+
 local function log(msg)
     if Config.DEBUG then print(Config.PREFIX .. " " .. msg .. "\n") end
 end
@@ -63,6 +67,7 @@ local function startWorker()
     if workerBound then return end
     workerBound = true
     LoopAsync(Config.THROTTLE_MS, function()
+        if not worldActive then return false end
         for _ = 1, (Config.BATCH_SIZE or 1) do
             local item = table.remove(queue, 1)
             if not item then break end
@@ -81,14 +86,34 @@ end
 local function startMaskTick()
     if maskTickBound then return end
     maskTickBound = true
+    local lastPX, lastPY
     LoopAsync(Config.RT_TICK_MS or 2000, function()
-        pcall(function() Mpc.tick() end)
+        if not worldActive then return false end
+        pcall(function()
+            local px, py = Mpc.playerXY()
+            if px then
+                if lastPX then
+                    local dx, dy = px - lastPX, py - lastPY
+                    local tp = Config.TELEPORT_DIST or 10000.0
+                    if (dx * dx + dy * dy) > (tp * tp) then
+                        log(string.format("teleport detected (%.0f uu) - reprocessing destination",
+                            math.sqrt(dx * dx + dy * dy)))
+                        ExecuteWithDelay(Config.TELEPORT_DELAY_MS or 4000, function()
+                            scheduleSweeps("teleport", true)
+                        end)
+                    end
+                end
+                lastPX, lastPY = px, py
+            end
+            Mpc.tick()
+        end)
         return false
     end)
     log(string.format("mask tick started (every %dms)", Config.RT_TICK_MS or 2000))
 end
 
-local function sweepExisting(tag)
+function sweepExisting(tag)
+    if not worldActive then return end
     local list = FindAllOf(Config.NOTIFY_CLASS) or {}
     local source = Config.NOTIFY_CLASS
     if #list == 0 then
@@ -103,6 +128,19 @@ local function sweepExisting(tag)
         tag, source, n, #list, #queue))
 
     Mpc.rebuild()
+end
+
+function scheduleSweeps(tag, fresh)
+    local function pass(t)
+        if not worldActive then return end
+        if fresh then processed = {}; queued = {}; queue = {} end
+        Foliage.resetCache()
+        sweepExisting(t)
+    end
+    pass(tag)
+    for _, delay in ipairs(Config.RESWEEP_DELAYS_MS or {}) do
+        ExecuteWithDelay(delay, function() pass(tag .. "-resweep") end)
+    end
 end
 
 local function bindHooks()
@@ -130,18 +168,14 @@ local function onEnterWorld()
 
     Foliage.resetCache()
     Mpc.reset()
+    Mpc.setActive(true)
+    worldActive = true
     queue = {}; queued = {}; processed = {}
 
     ExecuteWithDelay(Config.INIT_DELAY_MS, function()
         startWorker()
         bindHooks()
-        sweepExisting("init")
-        for _, delay in ipairs(Config.RESWEEP_DELAYS_MS or {}) do
-            ExecuteWithDelay(delay, function()
-                Foliage.resetCache()
-                sweepExisting("resweep")
-            end)
-        end
+        scheduleSweeps("init")
         startMaskTick()
     end)
 end
@@ -151,6 +185,25 @@ RegisterHook("/Script/Engine.PlayerController:ServerAcknowledgePossession", func
 end)
 RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
     onEnterWorld()
+end)
+
+local function onExitWorld(tag)
+    worldActive = false
+    Mpc.setActive(false)
+    pcall(function() Mpc.reset() end)
+    queue = {}; queued = {}
+    log("world exit (" .. tostring(tag) .. "): mask feeder stopped")
+end
+
+pcall(function()
+    RegisterHook("/Script/Engine.PlayerController:ClientReturnToMainMenuWithTextReason", function()
+        onExitWorld("ClientReturnToMainMenu")
+    end)
+end)
+pcall(function()
+    RegisterHook("/Script/Engine.GameInstance:ReturnToMainMenu", function()
+        onExitWorld("ReturnToMainMenu")
+    end)
 end)
 
 log("loaded")
