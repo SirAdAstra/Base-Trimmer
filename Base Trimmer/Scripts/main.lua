@@ -1,8 +1,11 @@
 local Config  = require("config")
+local Util    = require("util")
 local Foliage = require("foliage")
 local Mpc     = require("mpcmask")
+require("meshscan")
 
 local mpcPending = false
+local teleportPending = false
 
 local queue        = {}
 local queued       = {}
@@ -10,14 +13,13 @@ local processed     = {}
 local hooksBound   = false
 local workerBound  = false
 local maskTickBound = false
+local periodicSweepBound = false
 
-local sweepExisting, scheduleSweeps  -- forward declarations
+local sweepExisting, scheduleSweeps
 
 local worldActive = false
 
-local function log(msg)
-    if Config.DEBUG then print(Config.PREFIX .. " " .. msg .. "\n") end
-end
+local log = Util.log
 
 local function getBuildRadius(actor)
     local radius = Config.DEFAULT_RADIUS
@@ -48,19 +50,41 @@ local function doRemoval(actor, key)
     if not ok then log("removal error: " .. tostring(err)) end
 end
 
-local function isBuildActor(actor)
-    if not actor:IsValid() then return false end
-    local cls = actor:GetClass()
-    if not cls or not cls:IsValid() then return false end
-    return cls:GetFullName():find(Config.BUILD_PATH_MATCH, 1, true) ~= nil
-end
+local isBuildActor = Util.isBuildActor
 
-local function enqueue(actor)
+local function enqueue(actor, toFront)
     if not actor or not actor:IsValid() then return end
     local key = actor:GetFullName()
     if processed[key] or queued[key] then return end
     queued[key] = true
-    table.insert(queue, { actor = actor, key = key })
+    local item = { actor = actor, key = key }
+    if toFront then
+        table.insert(queue, 1, item)
+    else
+        table.insert(queue, item)
+    end
+end
+
+local function sortQueueByPlayerDistance()
+    local px, py = Mpc.playerXY()
+    if not px then return end
+    local alive = {}
+    for _, item in ipairs(queue) do
+        if item.actor:IsValid() then
+            local ok, loc = pcall(function() return item.actor:K2_GetActorLocation() end)
+            if ok and loc then
+                local dx, dy = loc.X - px, loc.Y - py
+                item.distSq = dx * dx + dy * dy
+            else
+                item.distSq = math.huge
+            end
+            alive[#alive + 1] = item
+        else
+            queued[item.key] = nil
+        end
+    end
+    table.sort(alive, function(a, b) return (a.distSq or math.huge) < (b.distSq or math.huge) end)
+    queue = alive
 end
 
 local function startWorker()
@@ -83,6 +107,32 @@ local function startWorker()
         Config.THROTTLE_MS, Config.BATCH_SIZE or 1))
 end
 
+local function startPeriodicSweep()
+    if periodicSweepBound then return end
+    periodicSweepBound = true
+    LoopAsync(Config.PERIODIC_SWEEP_MS or 30000, function()
+        if not worldActive then return false end
+        local px, py = Mpc.playerXY()
+        if not px then return false end
+
+        local wcx, wcy, haveWindow = Mpc.windowCenter()
+        local dueToDistance = true
+        if haveWindow then
+            local dx, dy = px - wcx, py - wcy
+            local dist = Config.PERIODIC_SWEEP_MOVE_DIST or 12800.0
+            dueToDistance = (dx * dx + dy * dy) > (dist * dist)
+        end
+
+        if dueToDistance then
+            Foliage.resetCache()
+            sweepExisting("periodic")
+        end
+        return false
+    end)
+    log(string.format("periodic sweep started (every %dms, move-dist %.0f)",
+        Config.PERIODIC_SWEEP_MS or 30000, Config.PERIODIC_SWEEP_MOVE_DIST or 12800.0))
+end
+
 local function startMaskTick()
     if maskTickBound then return end
     maskTickBound = true
@@ -98,9 +148,13 @@ local function startMaskTick()
                     if (dx * dx + dy * dy) > (tp * tp) then
                         log(string.format("teleport detected (%.0f uu) - reprocessing destination",
                             math.sqrt(dx * dx + dy * dy)))
-                        ExecuteWithDelay(Config.TELEPORT_DELAY_MS or 4000, function()
-                            scheduleSweeps("teleport", true)
-                        end)
+                        if not teleportPending then
+                            teleportPending = true
+                            ExecuteWithDelay(Config.TELEPORT_DELAY_MS or 4000, function()
+                                teleportPending = false
+                                scheduleSweeps("teleport", true)
+                            end)
+                        end
                     end
                 end
                 lastPX, lastPY = px, py
@@ -124,6 +178,7 @@ function sweepExisting(tag)
     for _, a in ipairs(list) do
         if isBuildActor(a) then enqueue(a); n = n + 1 end
     end
+    sortQueueByPlayerDistance()
     log(string.format("sweep [%s/%s]: builds %d (of %d), queued %d",
         tag, source, n, #list, #queue))
 
@@ -131,15 +186,15 @@ function sweepExisting(tag)
 end
 
 function scheduleSweeps(tag, fresh)
-    local function pass(t)
+    local function pass(t, resetFirst)
         if not worldActive then return end
-        if fresh then processed = {}; queued = {}; queue = {} end
+        if resetFirst then processed = {}; queued = {}; queue = {} end
         Foliage.resetCache()
         sweepExisting(t)
     end
-    pass(tag)
+    pass(tag, fresh)
     for _, delay in ipairs(Config.RESWEEP_DELAYS_MS or {}) do
-        ExecuteWithDelay(delay, function() pass(tag .. "-resweep") end)
+        ExecuteWithDelay(delay, function() pass(tag .. "-resweep", false) end)
     end
 end
 
@@ -149,7 +204,7 @@ local function bindHooks()
     RegisterHook(Config.BUILD_COMPLETE_FN, function(Context)
         local ok, actor = pcall(function() return Context:get() end)
         if ok and actor and isBuildActor(actor) then
-            enqueue(actor)
+            enqueue(actor, true)
             if Config.MPC_MASK_ENABLED and not mpcPending then
                 mpcPending = true
                 ExecuteWithDelay(2500, function() mpcPending = false; Mpc.rebuild() end)
@@ -157,6 +212,21 @@ local function bindHooks()
         end
     end)
     log("build-complete hook registered: " .. Config.BUILD_COMPLETE_FN)
+
+    local okModel, errModel = pcall(function()
+        RegisterHook(Config.DISMANTLE_MODEL_FN, function(Context)
+            log("dismantle model fired")
+            if Config.MPC_MASK_ENABLED and not mpcPending then
+                mpcPending = true
+                ExecuteWithDelay(2500, function() mpcPending = false; Mpc.rebuild() end)
+            end
+        end)
+    end)
+    if okModel then
+        log("dismantle-model hook registered: " .. Config.DISMANTLE_MODEL_FN)
+    else
+        log("dismantle-model hook FAILED: " .. tostring(errModel))
+    end
 end
 
 local lastInitMs = -1e9
@@ -173,10 +243,15 @@ local function onEnterWorld()
     queue = {}; queued = {}; processed = {}
 
     ExecuteWithDelay(Config.INIT_DELAY_MS, function()
-        startWorker()
-        bindHooks()
-        scheduleSweeps("init")
-        startMaskTick()
+        local function safeCall(name, fn)
+            local ok, err = pcall(fn)
+            if not ok then log("init step '" .. name .. "' failed: " .. tostring(err)) end
+        end
+        safeCall("startWorker", startWorker)
+        safeCall("bindHooks", bindHooks)
+        safeCall("scheduleSweeps", function() scheduleSweeps("init") end)
+        safeCall("startMaskTick", startMaskTick)
+        safeCall("startPeriodicSweep", startPeriodicSweep)
     end)
 end
 

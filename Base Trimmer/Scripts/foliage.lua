@@ -1,4 +1,5 @@
 local Config = require("config")
+local Util   = require("util")
 
 local Foliage = {}
 
@@ -8,9 +9,7 @@ local meshAllowCache = {}
 
 local function nowMs() return os.clock() * 1000 end
 
-local function log(msg)
-    if Config.DEBUG then print(Config.PREFIX .. " " .. msg .. "\n") end
-end
+local log = Util.log
 
 local function lower(s) return string.lower(s or "") end
 
@@ -55,14 +54,15 @@ local function getFoliageComponents()
         return hismCache
     end
 
-    hismCache = {}
-    hismCacheTime = nowMs()
+    local list = {}
     local all = FindAllOf(Config.FOLIAGE_COMPONENT_CLASS) or {}
     for _, hism in ipairs(all) do
         if hism:IsValid() and isTargetFoliage(hism) then
-            table.insert(hismCache, hism)
+            list[#list + 1] = hism
         end
     end
+    hismCache = list
+    hismCacheTime = nowMs()
     log(string.format("foliage components after filter: %d of %d", #hismCache, #all))
     return hismCache
 end

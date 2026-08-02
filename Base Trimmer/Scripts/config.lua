@@ -6,6 +6,8 @@ Config.NOTIFY_CLASS = "/Script/Pal.PalBuildObjectBasicBase"
 
 Config.BUILD_COMPLETE_FN = "/Script/Pal.PalBuildObject:PlayBuildCompleteFX_ToALL"
 
+Config.DISMANTLE_MODEL_FN = "/Script/Pal.PalUIDismantlingModel:DismantleObject"
+
 -- Grass removal radius
 Config.DEFAULT_RADIUS = 250.0   -- fallback radius (uu) if bounds can't be read
 Config.EXTRA_MARGIN   = 30.0    -- margin added to the structure bounds
@@ -23,8 +25,8 @@ Config.MESH_WHITELIST = {
     "lavender", "meadow", "petal", "dandelion", "daisy", "bush",
 }
 Config.MESH_BLACKLIST = {
-    "rock", "stone", "ore", "log", "berry", "trunk", "wood",
-    "cliff", "boulder", "stump", "palm", "pine",
+    "rock", "stone", "log", "berry", "trunk", "wood",
+    "cliff", "boulder", "stump", "pine",
 }
 
 -- Log rejected meshes
@@ -35,6 +37,9 @@ Config.INIT_DELAY_MS    = 8000    -- delay after entering world before processin
 Config.INIT_DEBOUNCE_MS = 30000   -- ignore duplicate world-enter within this window
 Config.CACHE_TTL_MS     = 5000    -- foliage component cache TTL
 Config.RESWEEP_DELAYS_MS = { 20000, 45000, 90000 }  -- extra passes for late tiles
+
+Config.PERIODIC_SWEEP_MS        = 30000
+Config.PERIODIC_SWEEP_MOVE_DIST = 12800.0 
 
 -- Teleport / fast-travel handling
 Config.TELEPORT_DIST     = 10000.0
@@ -65,5 +70,12 @@ Config.MPC_BUILDING_HALFSIZE = 150.0  -- fallback half-size if bounds can't be r
 -- Logging: key events and errors go to ue4ss.log
 Config.DEBUG   = true
 Config.PREFIX  = "[Trimmer]"
+
+
+-- Debug tool: F7 scans nearby meshes (static + instanced + landscape) and
+-- logs their mesh/tile name + materials
+Config.DEBUG_SCAN_ENABLED = false
+Config.DEBUG_SCAN_RADIUS  = 800.0
+Config.DEBUG_SCAN_LANDSCAPE_RADIUS = 4000.0
 
 return Config

@@ -1,4 +1,5 @@
 local Config = require("config")
+local Util   = require("util")
 local Mpc = {}
 
 local kml, mpcObj, krl, rtObj, brushObj, gps
@@ -14,9 +15,7 @@ local active = true
 
 local BLEND_ADDITIVE = 3
 
-local function log(m)
-    if Config.DEBUG then print(Config.PREFIX .. " " .. m .. "\n") end
-end
+local log = Util.log
 
 local function findByName(cls, wantName, out)
     local all = FindAllOf(cls) or {}
@@ -131,12 +130,7 @@ local function playerXY()
     return nil
 end
 
-local function isBuildActor(a)
-    if not a:IsValid() then return false end
-    local c = a:GetClass()
-    if not c or not c:IsValid() then return false end
-    return c:GetFullName():find(Config.BUILD_PATH_MATCH, 1, true) ~= nil
-end
+local isBuildActor = Util.isBuildActor
 
 local function actorBox(a)
     local cx, cy, yaw = nil, nil, 0.0
@@ -178,22 +172,24 @@ local function actorBox(a)
     return cx or 0.0, cy or 0.0, h, h, 0.0
 end
 
-local function writeWindowToMpc(wc, minx, miny, size)
-    pcall(function()
-        kml:SetVectorParameterValue(wc, mpcObj, FName(Config.MPC_RTORIGIN_PARAM),
-            { R = minx, G = miny, B = 0.0, A = 0.0 })
-    end)
-    pcall(function()
-        kml:SetScalarParameterValue(wc, mpcObj, FName(Config.MPC_RTSIZE_PARAM), size)
-    end)
-end
-
 local function runGameThread(fn)
     if type(ExecuteInGameThread) == "function" then
         ExecuteInGameThread(fn)
     else
         fn()
     end
+end
+
+local function writeWindowToMpc(wc, minx, miny, size)
+    runGameThread(function()
+        pcall(function()
+            kml:SetVectorParameterValue(wc, mpcObj, FName(Config.MPC_RTORIGIN_PARAM),
+                { R = minx, G = miny, B = 0.0, A = 0.0 })
+        end)
+        pcall(function()
+            kml:SetScalarParameterValue(wc, mpcObj, FName(Config.MPC_RTSIZE_PARAM), size)
+        end)
+    end)
 end
 
 local function drawStamps(wc, minx, miny, size)
@@ -350,6 +346,10 @@ end
 
 function Mpc.playerXY()
     return playerXY()
+end
+
+function Mpc.windowCenter()
+    return winCX, winCY, haveWindow
 end
 
 function Mpc.reset()
