@@ -1,5 +1,6 @@
-local Config = require("config")
-local Util   = require("util")
+local Config   = require("config")
+local Settings = require("settings")
+local Util     = require("util")
 local Mpc = {}
 
 local kml, mpcObj, krl, rtObj, brushObj, gps
@@ -45,35 +46,35 @@ local function resolve()
         krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
     end
     if not mpcObj or not mpcObj:IsValid() then
-        mpcObj = StaticFindObject(Config.MPC_PATH)
+        mpcObj = StaticFindObject(Config.INTERNAL.MPC_PATH)
         if not mpcObj or not mpcObj:IsValid() then
-            ensureLoaded(Config.MPC_PATH)
-            mpcObj = StaticFindObject(Config.MPC_PATH)
+            ensureLoaded(Config.INTERNAL.MPC_PATH)
+            mpcObj = StaticFindObject(Config.INTERNAL.MPC_PATH)
         end
         if not mpcObj or not mpcObj:IsValid() then
-            local want = Config.MPC_PATH:match("([^/.]+)%.") or "MPC_FoliageMask"
+            local want = Config.INTERNAL.MPC_PATH:match("([^/.]+)%.") or "MPC_FoliageMask"
             local o = {}; findByName("MaterialParameterCollection", want, o); mpcObj = o.v
         end
     end
     if not rtObj or not rtObj:IsValid() then
-        rtObj = StaticFindObject(Config.RT_PATH)
+        rtObj = StaticFindObject(Config.INTERNAL.RT_PATH)
         if not rtObj or not rtObj:IsValid() then
-            ensureLoaded(Config.RT_PATH)
-            rtObj = StaticFindObject(Config.RT_PATH)
+            ensureLoaded(Config.INTERNAL.RT_PATH)
+            rtObj = StaticFindObject(Config.INTERNAL.RT_PATH)
         end
         if not rtObj or not rtObj:IsValid() then
-            local want = Config.RT_PATH:match("([^/.]+)%.") or "RT_FoliageMask"
+            local want = Config.INTERNAL.RT_PATH:match("([^/.]+)%.") or "RT_FoliageMask"
             local o = {}; findByName("TextureRenderTarget2D", want, o); rtObj = o.v
         end
     end
     if not brushObj or not brushObj:IsValid() then
-        brushObj = StaticFindObject(Config.RT_BRUSH_PATH)
+        brushObj = StaticFindObject(Config.INTERNAL.RT_BRUSH_PATH)
         if not brushObj or not brushObj:IsValid() then
-            ensureLoaded(Config.RT_BRUSH_PATH)
-            brushObj = StaticFindObject(Config.RT_BRUSH_PATH)
+            ensureLoaded(Config.INTERNAL.RT_BRUSH_PATH)
+            brushObj = StaticFindObject(Config.INTERNAL.RT_BRUSH_PATH)
         end
         if not brushObj or not brushObj:IsValid() then
-            local want = Config.RT_BRUSH_PATH:match("([^/.]+)%.") or "T_StampBrush"
+            local want = Config.INTERNAL.RT_BRUSH_PATH:match("([^/.]+)%.") or "T_StampBrush"
             local o = {}; findByName("Texture2D", want, o); brushObj = o.v
         end
     end
@@ -91,9 +92,9 @@ local function resolve()
         log("[RT][diag] LoadAsset available: " .. tostring(type(LoadAsset) == "function"))
         log("[RT][diag] KismetMaterialLibrary=" .. tostring(kml and kml:IsValid()))
         log("[RT][diag] KismetRenderingLibrary=" .. tostring(krl and krl:IsValid()))
-        log("[RT][diag] MPC=" .. tostring(mpcObj and mpcObj:IsValid()) .. " (" .. Config.MPC_PATH .. ")")
-        log("[RT][diag] RenderTarget=" .. tostring(rtObj and rtObj:IsValid()) .. " (" .. Config.RT_PATH .. ")")
-        log("[RT][diag] BrushTexture=" .. tostring(brushObj and brushObj:IsValid()) .. " (" .. Config.RT_BRUSH_PATH .. ")")
+        log("[RT][diag] MPC=" .. tostring(mpcObj and mpcObj:IsValid()) .. " (" .. Config.INTERNAL.MPC_PATH .. ")")
+        log("[RT][diag] RenderTarget=" .. tostring(rtObj and rtObj:IsValid()) .. " (" .. Config.INTERNAL.RT_PATH .. ")")
+        log("[RT][diag] BrushTexture=" .. tostring(brushObj and brushObj:IsValid()) .. " (" .. Config.INTERNAL.RT_BRUSH_PATH .. ")")
     end
     return ok
 end
@@ -168,7 +169,7 @@ local function actorBox(a)
     end)
     if ok and ox and ex and ex > 1 then return ox, oy, ex, ey, 0.0 end
 
-    local h = Config.MPC_BUILDING_HALFSIZE or 150.0
+    local h = Settings.get("MPC_BUILDING_HALFSIZE") or 150.0
     return cx or 0.0, cy or 0.0, h, h, 0.0
 end
 
@@ -183,25 +184,25 @@ end
 local function writeWindowToMpc(wc, minx, miny, size)
     runGameThread(function()
         pcall(function()
-            kml:SetVectorParameterValue(wc, mpcObj, FName(Config.MPC_RTORIGIN_PARAM),
+            kml:SetVectorParameterValue(wc, mpcObj, FName(Config.INTERNAL.MPC_RTORIGIN_PARAM),
                 { R = minx, G = miny, B = 0.0, A = 0.0 })
         end)
         pcall(function()
-            kml:SetScalarParameterValue(wc, mpcObj, FName(Config.MPC_RTSIZE_PARAM), size)
+            kml:SetScalarParameterValue(wc, mpcObj, FName(Config.INTERNAL.MPC_RTSIZE_PARAM), size)
         end)
     end)
 end
 
-local function drawStamps(wc, minx, miny, size)
+local function drawStamps(wc, minx, miny, size, stamps)
   runGameThread(function()
     if not active then return end
     if not (wc and wc:IsValid()) then return end
     if not (krl and krl:IsValid() and rtObj and rtObj:IsValid()
             and brushObj and brushObj:IsValid()) then return end
 
-    local res   = Config.RT_RESOLUTION
+    local res   = Config.INTERNAL.RT_RESOLUTION
     local scale = res / size
-    local pad   = Config.RT_BRUSH_PAD or 0.0
+    local pad   = Settings.get("RT_BRUSH_PAD") or 0.0
 
     local okClear, errClear = pcall(function()
         krl:ClearRenderTarget2D(wc, rtObj, { R = 0.0, G = 0.0, B = 0.0, A = 0.0 })
@@ -228,8 +229,8 @@ local function drawStamps(wc, minx, miny, size)
 
     local maxx, maxy = minx + size, miny + size
     local drawn = 0
-    local rotSign = Config.RT_STAMP_ROT_SIGN or 1.0
-    for _, f in ipairs(footprints) do
+    local rotSign = Settings.get("RT_STAMP_ROT_SIGN") or 1.0
+    for _, f in ipairs(stamps) do
         local okDraw, errDraw = pcall(function()
             local cx, cy, hx, hy, yaw = f.cx, f.cy, f.hx, f.hy, f.yaw
             local rr = math.max(hx, hy) + pad
@@ -267,7 +268,7 @@ local function drawStamps(wc, minx, miny, size)
 end
 
 local function refreshFootprints()
-    local list = FindAllOf(Config.NOTIFY_CLASS) or {}
+    local list = FindAllOf(Config.INTERNAL.NOTIFY_CLASS) or {}
     if #list == 0 then list = FindAllOf("Actor") or {} end
     local fp = {}
     for _, a in ipairs(list) do
@@ -294,7 +295,7 @@ local function needRedraw(px, py, size)
     local wmxx, wmxy = winCX + half, winCY + half
     for _, f in ipairs(footprints) do
         if math.abs(f.cx - px) <= half and math.abs(f.cy - py) <= half then
-            local m = math.max(f.hx, f.hy) + (Config.RT_BRUSH_PAD or 0.0)
+            local m = math.max(f.hx, f.hy) + (Settings.get("RT_BRUSH_PAD") or 0.0)
             if f.cx - m < wmnx or f.cx + m > wmxx or f.cy - m < wmny or f.cy + m > wmxy then
                 return true
             end
@@ -306,16 +307,16 @@ end
 local function redrawAt(cx, cy)
     local wc = worldCtx()
     if not wc then return end
-    local size = Config.RT_WORLD_SIZE
+    local size = Settings.get("RT_WORLD_SIZE")
     local minx, miny = cx - size * 0.5, cy - size * 0.5
     writeWindowToMpc(wc, minx, miny, size)
-    drawStamps(wc, minx, miny, size)
+    drawStamps(wc, minx, miny, size, footprints)
     winCX, winCY = cx, cy
     haveWindow = true
 end
 
 function Mpc.rebuild()
-    if not Config.MPC_MASK_ENABLED or not active then return end
+    if not Settings.get("MPC_MASK_ENABLED") or not active then return end
     local ok, err = pcall(function()
         if not resolve() then return end
         refreshFootprints()
@@ -327,12 +328,12 @@ function Mpc.rebuild()
 end
 
 function Mpc.tick()
-    if not Config.MPC_MASK_ENABLED or not active then return end
+    if not Settings.get("MPC_MASK_ENABLED") or not active then return end
     local ok, err = pcall(function()
         if not resolve() then return end
         local px, py = playerXY()
         if not px then return end
-        local size = Config.RT_WORLD_SIZE
+        local size = Settings.get("RT_WORLD_SIZE")
         if needRedraw(px, py, size) then
             redrawAt(px, py)
         end

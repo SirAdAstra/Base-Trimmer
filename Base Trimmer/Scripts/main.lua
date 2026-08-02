@@ -1,7 +1,8 @@
-local Config  = require("config")
-local Util    = require("util")
-local Foliage = require("foliage")
-local Mpc     = require("mpcmask")
+local Config   = require("config")
+local Settings = require("settings")
+local Util     = require("util")
+local Foliage  = require("foliage")
+local Mpc      = require("mpcmask")
 require("meshscan")
 
 local mpcPending = false
@@ -22,18 +23,18 @@ local worldActive = false
 local log = Util.log
 
 local function getBuildRadius(actor)
-    local radius = Config.DEFAULT_RADIUS
-    if Config.USE_BOUNDS then
+    local radius = Settings.get("DEFAULT_RADIUS")
+    if Settings.get("USE_BOUNDS") then
         local ok = pcall(function()
             local box = actor.CheckOverlapCollision
             if box and box:IsValid() then
                 local ext = box.BoxExtent
-                if ext then radius = math.max(ext.X, ext.Y) + Config.EXTRA_MARGIN end
+                if ext then radius = math.max(ext.X, ext.Y) + Settings.get("EXTRA_MARGIN") end
             end
         end)
-        if not ok then radius = Config.DEFAULT_RADIUS end
+        if not ok then radius = Settings.get("DEFAULT_RADIUS") end
     end
-    if radius > Config.MAX_RADIUS then radius = Config.MAX_RADIUS end
+    if radius > Settings.get("MAX_RADIUS") then radius = Settings.get("MAX_RADIUS") end
     return radius
 end
 
@@ -90,9 +91,9 @@ end
 local function startWorker()
     if workerBound then return end
     workerBound = true
-    LoopAsync(Config.THROTTLE_MS, function()
+    LoopAsync(Settings.get("THROTTLE_MS"), function()
         if not worldActive then return false end
-        for _ = 1, (Config.BATCH_SIZE or 1) do
+        for _ = 1, (Settings.get("BATCH_SIZE") or 1) do
             local item = table.remove(queue, 1)
             if not item then break end
             queued[item.key] = nil
@@ -104,13 +105,13 @@ local function startWorker()
         return false
     end)
     log(string.format("worker started (throttle %dms x%d)",
-        Config.THROTTLE_MS, Config.BATCH_SIZE or 1))
+        Settings.get("THROTTLE_MS"), Settings.get("BATCH_SIZE") or 1))
 end
 
 local function startPeriodicSweep()
     if periodicSweepBound then return end
     periodicSweepBound = true
-    LoopAsync(Config.PERIODIC_SWEEP_MS or 30000, function()
+    LoopAsync(Settings.get("PERIODIC_SWEEP_MS") or 30000, function()
         if not worldActive then return false end
         local px, py = Mpc.playerXY()
         if not px then return false end
@@ -119,7 +120,7 @@ local function startPeriodicSweep()
         local dueToDistance = true
         if haveWindow then
             local dx, dy = px - wcx, py - wcy
-            local dist = Config.PERIODIC_SWEEP_MOVE_DIST or 12800.0
+            local dist = Settings.get("PERIODIC_SWEEP_MOVE_DIST") or 12800.0
             dueToDistance = (dx * dx + dy * dy) > (dist * dist)
         end
 
@@ -130,27 +131,27 @@ local function startPeriodicSweep()
         return false
     end)
     log(string.format("periodic sweep started (every %dms, move-dist %.0f)",
-        Config.PERIODIC_SWEEP_MS or 30000, Config.PERIODIC_SWEEP_MOVE_DIST or 12800.0))
+        Settings.get("PERIODIC_SWEEP_MS") or 30000, Settings.get("PERIODIC_SWEEP_MOVE_DIST") or 12800.0))
 end
 
 local function startMaskTick()
     if maskTickBound then return end
     maskTickBound = true
     local lastPX, lastPY
-    LoopAsync(Config.RT_TICK_MS or 2000, function()
+    LoopAsync(Settings.get("RT_TICK_MS") or 2000, function()
         if not worldActive then return false end
         pcall(function()
             local px, py = Mpc.playerXY()
             if px then
                 if lastPX then
                     local dx, dy = px - lastPX, py - lastPY
-                    local tp = Config.TELEPORT_DIST or 10000.0
+                    local tp = Settings.get("TELEPORT_DIST") or 10000.0
                     if (dx * dx + dy * dy) > (tp * tp) then
                         log(string.format("teleport detected (%.0f uu) - reprocessing destination",
                             math.sqrt(dx * dx + dy * dy)))
                         if not teleportPending then
                             teleportPending = true
-                            ExecuteWithDelay(Config.TELEPORT_DELAY_MS or 4000, function()
+                            ExecuteWithDelay(Settings.get("TELEPORT_DELAY_MS") or 4000, function()
                                 teleportPending = false
                                 scheduleSweeps("teleport", true)
                             end)
@@ -163,13 +164,13 @@ local function startMaskTick()
         end)
         return false
     end)
-    log(string.format("mask tick started (every %dms)", Config.RT_TICK_MS or 2000))
+    log(string.format("mask tick started (every %dms)", Settings.get("RT_TICK_MS") or 2000))
 end
 
 function sweepExisting(tag)
     if not worldActive then return end
-    local list = FindAllOf(Config.NOTIFY_CLASS) or {}
-    local source = Config.NOTIFY_CLASS
+    local list = FindAllOf(Config.INTERNAL.NOTIFY_CLASS) or {}
+    local source = Config.INTERNAL.NOTIFY_CLASS
     if #list == 0 then
         list = FindAllOf("Actor") or {}
         source = "Actor+filter"
@@ -186,44 +187,44 @@ function sweepExisting(tag)
 end
 
 function scheduleSweeps(tag, fresh)
-    local function pass(t, resetFirst)
-        if not worldActive then return end
-        if resetFirst then processed = {}; queued = {}; queue = {} end
-        Foliage.resetCache()
-        sweepExisting(t)
-    end
-    pass(tag, fresh)
-    for _, delay in ipairs(Config.RESWEEP_DELAYS_MS or {}) do
-        ExecuteWithDelay(delay, function() pass(tag .. "-resweep", false) end)
+    if not worldActive then return end
+    if fresh then processed = {}; queued = {}; queue = {} end
+    Foliage.resetCache()
+    sweepExisting(tag)
+end
+
+local function scheduleMaskRebuild()
+    if not Settings.get("MPC_MASK_ENABLED") or mpcPending then return end
+    mpcPending = true
+    local delays = Settings.get("MASK_REBUILD_DELAYS_MS") or { 2500 }
+    for i, delay in ipairs(delays) do
+        ExecuteWithDelay(delay, function()
+            if i == #delays then mpcPending = false end
+            Mpc.rebuild()
+        end)
     end
 end
 
 local function bindHooks()
     if hooksBound then return end
     hooksBound = true
-    RegisterHook(Config.BUILD_COMPLETE_FN, function(Context)
+    RegisterHook(Config.INTERNAL.BUILD_COMPLETE_FN, function(Context)
         local ok, actor = pcall(function() return Context:get() end)
         if ok and actor and isBuildActor(actor) then
             enqueue(actor, true)
-            if Config.MPC_MASK_ENABLED and not mpcPending then
-                mpcPending = true
-                ExecuteWithDelay(2500, function() mpcPending = false; Mpc.rebuild() end)
-            end
+            scheduleMaskRebuild()
         end
     end)
-    log("build-complete hook registered: " .. Config.BUILD_COMPLETE_FN)
+    log("build-complete hook registered: " .. Config.INTERNAL.BUILD_COMPLETE_FN)
 
     local okModel, errModel = pcall(function()
-        RegisterHook(Config.DISMANTLE_MODEL_FN, function(Context)
+        RegisterHook(Config.INTERNAL.DISMANTLE_MODEL_FN, function(Context)
             log("dismantle model fired")
-            if Config.MPC_MASK_ENABLED and not mpcPending then
-                mpcPending = true
-                ExecuteWithDelay(2500, function() mpcPending = false; Mpc.rebuild() end)
-            end
+            scheduleMaskRebuild()
         end)
     end)
     if okModel then
-        log("dismantle-model hook registered: " .. Config.DISMANTLE_MODEL_FN)
+        log("dismantle-model hook registered: " .. Config.INTERNAL.DISMANTLE_MODEL_FN)
     else
         log("dismantle-model hook FAILED: " .. tostring(errModel))
     end
@@ -233,7 +234,7 @@ local lastInitMs = -1e9
 
 local function onEnterWorld()
     local now = os.clock() * 1000
-    if now - lastInitMs < Config.INIT_DEBOUNCE_MS then return end
+    if now - lastInitMs < Settings.get("INIT_DEBOUNCE_MS") then return end
     lastInitMs = now
 
     Foliage.resetCache()
@@ -242,7 +243,7 @@ local function onEnterWorld()
     worldActive = true
     queue = {}; queued = {}; processed = {}
 
-    ExecuteWithDelay(Config.INIT_DELAY_MS, function()
+    ExecuteWithDelay(Settings.get("INIT_DELAY_MS"), function()
         local function safeCall(name, fn)
             local ok, err = pcall(fn)
             if not ok then log("init step '" .. name .. "' failed: " .. tostring(err)) end

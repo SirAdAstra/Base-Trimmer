@@ -1,5 +1,6 @@
-local Config = require("config")
-local Util   = require("util")
+local Config   = require("config")
+local Settings = require("settings")
+local Util     = require("util")
 
 local Foliage = {}
 
@@ -38,24 +39,24 @@ local function isTargetFoliage(hism)
     if cached ~= nil then return cached end
 
     local n = lower(key)
-    local allow = matchesAny(n, Config.MESH_WHITELIST)
-                  and not matchesAny(n, Config.MESH_BLACKLIST)
+    local allow = matchesAny(n, Settings.get("MESH_WHITELIST"))
+                  and not matchesAny(n, Settings.get("MESH_BLACKLIST"))
     meshAllowCache[key] = allow
     if allow then
         log("foliage mesh allowed: " .. key)
-    elseif Config.LOG_REJECTED_MESHES then
+    elseif Settings.get("LOG_REJECTED_MESHES") then
         log("foliage mesh rejected: " .. key)
     end
     return allow
 end
 
 local function getFoliageComponents()
-    if hismCache and (nowMs() - hismCacheTime) < Config.CACHE_TTL_MS then
+    if hismCache and (nowMs() - hismCacheTime) < Settings.get("CACHE_TTL_MS") then
         return hismCache
     end
 
     local list = {}
-    local all = FindAllOf(Config.FOLIAGE_COMPONENT_CLASS) or {}
+    local all = FindAllOf(Config.INTERNAL.FOLIAGE_COMPONENT_CLASS) or {}
     for _, hism in ipairs(all) do
         if hism:IsValid() and isTargetFoliage(hism) then
             list[#list + 1] = hism
@@ -72,9 +73,13 @@ function Foliage.resetCache()
     hismCacheTime = 0
 end
 
+function Foliage.clearMeshAllowCache()
+    meshAllowCache = {}
+end
+
 local function collectIndicesInRadius(hism, center, radius)
     local indices = {}
-    if not Config.USE_OVERLAP_QUERY then return indices end
+    if not Settings.get("USE_OVERLAP_QUERY") then return indices end
 
     local ok, arr = pcall(function()
         return hism:GetInstancesOverlappingSphere(center, radius, true)

@@ -1,16 +1,17 @@
-local Config = require("config")
+local Config   = require("config")
+local Settings = require("settings")
 
 local Util = {}
 
 function Util.log(msg)
-    if Config.DEBUG then print(Config.PREFIX .. " " .. msg .. "\n") end
+    if Settings.get("DEBUG") then print(Settings.get("PREFIX") .. " " .. msg .. "\n") end
 end
 
 function Util.isBuildActor(actor)
     if not actor:IsValid() then return false end
     local cls = actor:GetClass()
     if not cls or not cls:IsValid() then return false end
-    return cls:GetFullName():find(Config.BUILD_PATH_MATCH, 1, true) ~= nil
+    return cls:GetFullName():find(Config.INTERNAL.BUILD_PATH_MATCH, 1, true) ~= nil
 end
 
 function Util.localPawn()

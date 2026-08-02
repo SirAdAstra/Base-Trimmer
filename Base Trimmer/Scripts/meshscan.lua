@@ -1,5 +1,5 @@
-local Config = require("config")
-local Util   = require("util")
+local Settings = require("settings")
+local Util     = require("util")
 
 local MeshScan = {}
 
@@ -261,14 +261,14 @@ function MeshScan.run()
         end
         local loc = pawn:K2_GetActorLocation()
 
-        local radius = Config.DEBUG_SCAN_RADIUS or 800.0
+        local radius = Settings.get("DEBUG_SCAN_RADIUS") or 800.0
         log(string.format("[scan] scanning meshes within %.0f uu of (%.0f, %.0f, %.0f)",
             radius, loc.X, loc.Y, loc.Z))
 
         local seen = {}
         local nStatic = scanStaticMeshes(loc, radius * radius, seen)
         local nInstanced = scanInstancedMeshes(loc, radius, seen)
-        local landscapeRadius = Config.DEBUG_SCAN_LANDSCAPE_RADIUS or 4000.0
+        local landscapeRadius = Settings.get("DEBUG_SCAN_LANDSCAPE_RADIUS") or 4000.0
         local nLandscape = scanLandscape(loc, landscapeRadius * landscapeRadius, seen)
         local nGround = scanGroundTrace(pawn, loc)
         log(string.format("[scan] done: %d static + %d instanced + %d landscape + %d ground-trace hit",
@@ -327,7 +327,7 @@ function MeshScan.dumpDismantleFunctions()
     if not ok then log("[scan][dismantle-fn] error: " .. tostring(err)) end
 end
 
-if Config.DEBUG_SCAN_ENABLED and type(RegisterKeyBind) == "function" and Key then
+if Settings.get("DEBUG_SCAN_ENABLED") and type(RegisterKeyBind) == "function" and Key then
     if Key.F7 then
         RegisterKeyBind(Key.F7, function() MeshScan.run() end)
         log("debug mesh scan bound to F7")
@@ -338,7 +338,7 @@ if Config.DEBUG_SCAN_ENABLED and type(RegisterKeyBind) == "function" and Key the
     end
 end
 
-if Config.DEBUG_SCAN_ENABLED and type(RegisterKeyBind) == "function" and Key and Key.F9 then
+if Settings.get("DEBUG_SCAN_ENABLED") and type(RegisterKeyBind) == "function" and Key and Key.F9 then
     RegisterKeyBind(Key.F9, function() MeshScan.dumpDismantleFunctions() end)
     log("debug dismantle-function dump bound to F9")
 end
