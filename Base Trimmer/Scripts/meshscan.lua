@@ -57,7 +57,7 @@ local function scanStaticMeshes(loc, r2, seen)
         pcall(function()
             if not comp:IsValid() then return end
             local clsName = classNameOf(comp)
-            if clsName:find("InstancedStaticMesh") then return end -- handled below
+            if clsName:find("InstancedStaticMesh") then return end
             local mesh = comp.StaticMesh
             if not mesh or not mesh:IsValid() then return end
             local cl = comp:K2_GetComponentLocation()
@@ -202,7 +202,7 @@ local function scanGroundTrace(pawn, loc)
     pcall(function()
         local wasHit = sys:LineTraceSingle(
             pawn, startV, endV,
-            0,     
+            0,
             false, {}, 0, hit, true,
             { R = 0, G = 0, B = 0, A = 0 }, { R = 0, G = 0, B = 0, A = 0 }, 0.0
         )

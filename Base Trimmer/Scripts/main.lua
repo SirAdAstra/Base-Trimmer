@@ -3,6 +3,7 @@ local Settings = require("settings")
 local Util     = require("util")
 local Foliage  = require("foliage")
 local Mpc      = require("mpcmask")
+local Menu     = require("menu")
 require("meshscan")
 
 local mpcPending = false
@@ -10,11 +11,14 @@ local teleportPending = false
 
 local queue        = {}
 local queued       = {}
-local processed     = {}
-local hooksBound   = false
-local workerBound  = false
+local processed    = {}
+local zeroAttempts = {}
+local knownBuilds  = {}
+local lastSeenCount = -1
+
+local hooksBound    = false
+local workerBound   = false
 local maskTickBound = false
-local periodicSweepBound = false
 
 local sweepExisting, scheduleSweeps
 
@@ -22,40 +26,47 @@ local worldActive = false
 
 local log = Util.log
 
-local function getBuildRadius(actor)
-    local radius = Settings.get("DEFAULT_RADIUS")
-    if Settings.get("USE_BOUNDS") then
-        local ok = pcall(function()
-            local box = actor.CheckOverlapCollision
-            if box and box:IsValid() then
-                local ext = box.BoxExtent
-                if ext then radius = math.max(ext.X, ext.Y) + Settings.get("EXTRA_MARGIN") end
-            end
-        end)
-        if not ok then radius = Settings.get("DEFAULT_RADIUS") end
-    end
-    if radius > Settings.get("MAX_RADIUS") then radius = Settings.get("MAX_RADIUS") end
-    return radius
+local function nowMs() return os.clock() * 1000 end
+
+local function resetTracking()
+    queue = {}; queued = {}; processed = {}; zeroAttempts = {}
+    knownBuilds = {}; lastSeenCount = -1
 end
 
-local function doRemoval(actor, key)
-    local ok, err = pcall(function()
-        if not actor:IsValid() then return end
-        local loc = actor:K2_GetActorLocation()
-        local radius = getBuildRadius(actor)
-        local removed = Foliage.removeAround(loc, radius)
-        if removed > 0 then
-            log(string.format("'%s': removed %d (radius %.0f)", key, removed, radius))
+local function getBuildArea(actor)
+    local loc = actor:K2_GetActorLocation()
+    local center = { X = loc.X, Y = loc.Y, Z = loc.Z }
+    local radius = Settings.get("DEFAULT_RADIUS")
+    local tri
+
+    if Settings.get("USE_BOUNDS") then
+        local cx, cy, hx, hy, _, source, t = Util.buildFootprint(actor)
+        center.X, center.Y = cx, cy
+        if source == "triangle" then
+            tri = t
+            radius = math.sqrt(t.ax * t.ax + t.ay * t.ay) + Settings.get("EXTRA_MARGIN")
+        elseif source == "box" then
+            if Settings.get("COVER_CORNERS") then
+                radius = math.sqrt(hx * hx + hy * hy)
+            else
+                radius = math.max(hx, hy)
+            end
+            radius = radius + Settings.get("EXTRA_MARGIN")
         end
-    end)
-    if not ok then log("removal error: " .. tostring(err)) end
+    end
+
+    local cap = Settings.get("MAX_RADIUS")
+    if radius > cap then radius = cap end
+    return { center = center, radius = radius, tri = tri,
+             pad = tri and Settings.get("EXTRA_MARGIN") or nil }
 end
 
 local isBuildActor = Util.isBuildActor
 
-local function enqueue(actor, toFront)
+local function enqueue(actor, toFront, key)
     if not actor or not actor:IsValid() then return end
-    local key = actor:GetFullName()
+    if Util.isExcludedBuilding(actor) then return end
+    key = key or actor:GetFullName()
     if processed[key] or queued[key] then return end
     queued[key] = true
     local item = { actor = actor, key = key }
@@ -88,107 +99,212 @@ local function sortQueueByPlayerDistance()
     queue = alive
 end
 
+local function workerStep()
+    if not worldActive then return end
+
+    local batch = {}
+    local wanted = Settings.get("BATCH_SIZE") or 1
+    while #batch < wanted do
+        local item = table.remove(queue, 1)
+        if not item then break end
+        queued[item.key] = nil
+        if not processed[item.key] and item.actor:IsValid() then
+            batch[#batch + 1] = item
+        end
+    end
+    if #batch == 0 then return end
+
+    local t0 = nowMs()
+    local areas, byKey = {}, {}
+    for _, item in ipairs(batch) do
+        local ok, area = pcall(getBuildArea, item.actor)
+        if ok and area then
+            area.key = item.key
+            areas[#areas + 1] = area
+            byKey[item.key] = item
+        end
+    end
+    if #areas == 0 then return end
+
+    local perKey, deferred = Foliage.removeAroundBatch(areas)
+
+    local removedTotal, deferredCount = 0, 0
+    local maxZero = Settings.get("MAX_ZERO_ATTEMPTS") or 5
+    for key, item in pairs(byKey) do
+        local removed = perKey[key] or 0
+        removedTotal = removedTotal + removed
+        if deferred[key] then
+            deferredCount = deferredCount + 1
+            if not queued[key] then
+                queued[key] = true
+                queue[#queue + 1] = item
+            end
+        elseif removed > 0 then
+            processed[key] = true
+            zeroAttempts[key] = nil
+        else
+            local attempts = (zeroAttempts[key] or 0) + 1
+            zeroAttempts[key] = attempts
+            if attempts >= maxZero then
+                processed[key] = true
+                zeroAttempts[key] = nil
+            end
+        end
+    end
+
+    log(string.format("batch: %d build(s), removed %d, deferred %d, %.1f ms, queue %d",
+        #areas, removedTotal, deferredCount, nowMs() - t0, #queue))
+end
+
 local function startWorker()
     if workerBound then return end
     workerBound = true
-    LoopAsync(Settings.get("THROTTLE_MS"), function()
-        if not worldActive then return false end
-        for _ = 1, (Settings.get("BATCH_SIZE") or 1) do
-            local item = table.remove(queue, 1)
-            if not item then break end
-            queued[item.key] = nil
-            if not processed[item.key] and item.actor:IsValid() then
-                processed[item.key] = true
-                doRemoval(item.actor, item.key)
-            end
-        end
-        return false
-    end)
-    log(string.format("worker started (throttle %dms x%d)",
-        Settings.get("THROTTLE_MS"), Settings.get("BATCH_SIZE") or 1))
+    local how = Util.loopGameThread(Settings.get("THROTTLE_MS") or 500, "worker", workerStep)
+    log(string.format("worker started (every %dms, batch %d, coalesced, %s)",
+        Settings.get("THROTTLE_MS") or 500, Settings.get("BATCH_SIZE") or 1, how))
 end
 
-local function startPeriodicSweep()
-    if periodicSweepBound then return end
-    periodicSweepBound = true
-    LoopAsync(Settings.get("PERIODIC_SWEEP_MS") or 30000, function()
-        if not worldActive then return false end
-        local px, py = Mpc.playerXY()
-        if not px then return false end
+local lastPX, lastPY
+local movingUntilMs = 0
+local lastSweepX, lastSweepY
+local lastSweepMs = -1e12
 
-        local wcx, wcy, haveWindow = Mpc.windowCenter()
-        local dueToDistance = true
-        if haveWindow then
-            local dx, dy = px - wcx, py - wcy
-            local dist = Settings.get("PERIODIC_SWEEP_MOVE_DIST") or 12800.0
-            dueToDistance = (dx * dx + dy * dy) > (dist * dist)
+local function resetMaskTickState()
+    lastPX, lastPY = nil, nil
+    movingUntilMs = 0
+    lastSweepX, lastSweepY = nil, nil
+    lastSweepMs = -1e12
+end
+
+local function onSettingsChanged()
+    log("[menu] settings applied")
+    Foliage.resetCache()
+    lastSeenCount = -1
+    sweepExisting("settings")
+end
+
+local function maskTickStep()
+    if not worldActive then return end
+    if Menu.sync() then onSettingsChanged() end
+    local now = nowMs()
+    local px, py = Mpc.playerXY()
+    if not px then return end
+
+    if lastPX then
+        local dx, dy = px - lastPX, py - lastPY
+        local movedSq = dx * dx + dy * dy
+
+        local tp = Settings.get("TELEPORT_DIST") or 10000.0
+        if movedSq > (tp * tp) then
+            log(string.format("teleport detected (%.0f uu) - reprocessing destination",
+                math.sqrt(movedSq)))
+            if not teleportPending then
+                teleportPending = true
+                Util.delayGameThread(Settings.get("TELEPORT_DELAY_MS") or 4000, "teleport", function()
+                    teleportPending = false
+                    scheduleSweeps("teleport", true)
+                end)
+            end
         end
 
-        if dueToDistance then
-            Foliage.resetCache()
-            sweepExisting("periodic")
+        local eps = Settings.get("SETTLE_MOVE_EPSILON") or 400.0
+        if movedSq > (eps * eps) then
+            movingUntilMs = now + (Settings.get("SETTLE_DELAY_MS") or 2000)
         end
-        return false
-    end)
-    log(string.format("periodic sweep started (every %dms, move-dist %.0f)",
-        Settings.get("PERIODIC_SWEEP_MS") or 30000, Settings.get("PERIODIC_SWEEP_MOVE_DIST") or 12800.0))
+    end
+    lastPX, lastPY = px, py
+
+    local settled = now >= movingUntilMs
+
+    local dist = Settings.get("MASK_RECENTER_DIST") or 12800.0
+    local movedFar = true
+    if lastSweepX then
+        local sx, sy = px - lastSweepX, py - lastSweepY
+        movedFar = (sx * sx + sy * sy) > (dist * dist)
+    end
+    local interval = Settings.get("SWEEP_INTERVAL_MS") or 20000
+    local tag
+    if settled and movedFar then
+        tag = "area"
+    elseif now - lastSweepMs >= interval then
+        tag = "interval"
+    end
+    if tag then
+        Foliage.resetCache()
+        sweepExisting(tag)
+    end
+
+    if settled then Mpc.tick() end
 end
 
 local function startMaskTick()
     if maskTickBound then return end
     maskTickBound = true
-    local lastPX, lastPY
-    LoopAsync(Settings.get("RT_TICK_MS") or 2000, function()
-        if not worldActive then return false end
-        pcall(function()
-            local px, py = Mpc.playerXY()
-            if px then
-                if lastPX then
-                    local dx, dy = px - lastPX, py - lastPY
-                    local tp = Settings.get("TELEPORT_DIST") or 10000.0
-                    if (dx * dx + dy * dy) > (tp * tp) then
-                        log(string.format("teleport detected (%.0f uu) - reprocessing destination",
-                            math.sqrt(dx * dx + dy * dy)))
-                        if not teleportPending then
-                            teleportPending = true
-                            ExecuteWithDelay(Settings.get("TELEPORT_DELAY_MS") or 4000, function()
-                                teleportPending = false
-                                scheduleSweeps("teleport", true)
-                            end)
-                        end
-                    end
-                end
-                lastPX, lastPY = px, py
-            end
-            Mpc.tick()
-        end)
-        return false
-    end)
-    log(string.format("mask tick started (every %dms)", Settings.get("RT_TICK_MS") or 2000))
+    local how = Util.loopGameThread(Settings.get("RT_TICK_MS") or 2000, "mask tick", maskTickStep)
+    log(string.format("mask tick started (every %dms, settle %dms, sweep every %dms, %s)",
+        Settings.get("RT_TICK_MS") or 2000, Settings.get("SETTLE_DELAY_MS") or 2000,
+        Settings.get("SWEEP_INTERVAL_MS") or 20000, how))
 end
 
 function sweepExisting(tag)
     if not worldActive then return end
-    local list = FindAllOf(Config.INTERNAL.NOTIFY_CLASS) or {}
-    local source = Config.INTERNAL.NOTIFY_CLASS
+
+    local short = Config.INTERNAL.NOTIFY_CLASS_SHORT
+    local list = (short ~= "" and FindAllOf(short)) or {}
+    local source = short
+    if #list == 0 then
+        list = FindAllOf(Config.INTERNAL.NOTIFY_CLASS) or {}
+        source = Config.INTERNAL.NOTIFY_CLASS
+    end
     if #list == 0 then
         list = FindAllOf("Actor") or {}
         source = "Actor+filter"
     end
-    local n = 0
-    for _, a in ipairs(list) do
-        if isBuildActor(a) then enqueue(a); n = n + 1 end
-    end
-    sortQueueByPlayerDistance()
-    log(string.format("sweep [%s/%s]: builds %d (of %d), queued %d",
-        tag, source, n, #list, #queue))
 
-    Mpc.rebuild()
+    local px, py = Mpc.playerXY()
+    lastSweepMs = nowMs()
+    if px then lastSweepX, lastSweepY = px, py end
+    local maxDist = Settings.get("ENQUEUE_RADIUS") or 12800.0
+    local maxDistSq = maxDist * maxDist
+
+    local seen, newBuilds, skipped = 0, 0, 0
+    local before = #queue
+    for _, a in ipairs(list) do
+        if isBuildActor(a) then
+            local okKey, key = pcall(function() return a:GetFullName() end)
+            if okKey and key then
+                seen = seen + 1
+                if not knownBuilds[key] then
+                    knownBuilds[key] = true
+                    newBuilds = newBuilds + 1
+                end
+                local inRange = true
+                if px then
+                    local ok, loc = pcall(function() return a:K2_GetActorLocation() end)
+                    if ok and loc then
+                        local dx, dy = loc.X - px, loc.Y - py
+                        inRange = (dx * dx + dy * dy) <= maxDistSq
+                    end
+                end
+                if inRange then enqueue(a, false, key) else skipped = skipped + 1 end
+            end
+        end
+    end
+    local queuedNow = #queue - before
+
+    sortQueueByPlayerDistance()
+    log(string.format("sweep [%s/%s]: builds %d (of %d), %d new, +%d queued, %d out of range, queue %d",
+        tag, source, seen, #list, newBuilds, queuedNow, skipped, #queue))
+
+    if newBuilds > 0 or seen ~= lastSeenCount then
+        lastSeenCount = seen
+        Mpc.rebuild()
+    end
 end
 
 function scheduleSweeps(tag, fresh)
     if not worldActive then return end
-    if fresh then processed = {}; queued = {}; queue = {} end
+    if fresh then resetTracking() end
     Foliage.resetCache()
     sweepExisting(tag)
 end
@@ -198,7 +314,7 @@ local function scheduleMaskRebuild()
     mpcPending = true
     local delays = Settings.get("MASK_REBUILD_DELAYS_MS") or { 2500 }
     for i, delay in ipairs(delays) do
-        ExecuteWithDelay(delay, function()
+        Util.delayGameThread(delay, "mask rebuild", function()
             if i == #delays then mpcPending = false end
             Mpc.rebuild()
         end)
@@ -211,6 +327,7 @@ local function bindHooks()
     RegisterHook(Config.INTERNAL.BUILD_COMPLETE_FN, function(Context)
         local ok, actor = pcall(function() return Context:get() end)
         if ok and actor and isBuildActor(actor) then
+            pcall(Mpc.applyOptOut, actor)
             enqueue(actor, true)
             scheduleMaskRebuild()
         end
@@ -230,20 +347,22 @@ local function bindHooks()
     end
 end
 
-local lastInitMs = -1e9
+local lastInitMs = -1e12
 
 local function onEnterWorld()
-    local now = os.clock() * 1000
+    local now = nowMs()
     if now - lastInitMs < Settings.get("INIT_DEBOUNCE_MS") then return end
     lastInitMs = now
 
     Foliage.resetCache()
+    Foliage.resetEditCooldowns()
     Mpc.reset()
     Mpc.setActive(true)
     worldActive = true
-    queue = {}; queued = {}; processed = {}
+    resetTracking()
+    resetMaskTickState()
 
-    ExecuteWithDelay(Settings.get("INIT_DELAY_MS"), function()
+    Util.delayGameThread(Settings.get("INIT_DELAY_MS"), "init", function()
         local function safeCall(name, fn)
             local ok, err = pcall(fn)
             if not ok then log("init step '" .. name .. "' failed: " .. tostring(err)) end
@@ -252,7 +371,6 @@ local function onEnterWorld()
         safeCall("bindHooks", bindHooks)
         safeCall("scheduleSweeps", function() scheduleSweeps("init") end)
         safeCall("startMaskTick", startMaskTick)
-        safeCall("startPeriodicSweep", startPeriodicSweep)
     end)
 end
 
@@ -265,6 +383,7 @@ end)
 
 local function onExitWorld(tag)
     worldActive = false
+    lastInitMs = -1e12
     Mpc.setActive(false)
     pcall(function() Mpc.reset() end)
     queue = {}; queued = {}
@@ -282,4 +401,6 @@ pcall(function()
     end)
 end)
 
-log("loaded")
+Menu.start()
+
+log("v" .. Config.INTERNAL.VERSION .. " loaded")

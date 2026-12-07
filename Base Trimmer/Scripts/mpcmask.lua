@@ -4,6 +4,7 @@ local Util     = require("util")
 local Mpc = {}
 
 local kml, mpcObj, krl, rtObj, brushObj, gps
+local infoObj
 local diagOnce = false
 local resolvedOnce = false
 local drawErrOnce = false
@@ -67,6 +68,13 @@ local function resolve()
             local o = {}; findByName("TextureRenderTarget2D", want, o); rtObj = o.v
         end
     end
+    if not infoObj or not infoObj:IsValid() then
+        infoObj = StaticFindObject(Config.INTERNAL.RT_INFO_PATH)
+        if not infoObj or not infoObj:IsValid() then
+            ensureLoaded(Config.INTERNAL.RT_INFO_PATH)
+            infoObj = StaticFindObject(Config.INTERNAL.RT_INFO_PATH)
+        end
+    end
     if not brushObj or not brushObj:IsValid() then
         brushObj = StaticFindObject(Config.INTERNAL.RT_BRUSH_PATH)
         if not brushObj or not brushObj:IsValid() then
@@ -79,8 +87,10 @@ local function resolve()
         end
     end
 
+    local haveMpc  = mpcObj and mpcObj:IsValid()
+    local haveInfo = infoObj and infoObj:IsValid()
     local ok = kml and kml:IsValid() and krl and krl:IsValid()
-        and mpcObj and mpcObj:IsValid() and rtObj and rtObj:IsValid()
+        and (haveMpc or haveInfo) and rtObj and rtObj:IsValid()
         and brushObj and brushObj:IsValid()
     if ok then
         if not resolvedOnce then
@@ -94,6 +104,7 @@ local function resolve()
         log("[RT][diag] KismetRenderingLibrary=" .. tostring(krl and krl:IsValid()))
         log("[RT][diag] MPC=" .. tostring(mpcObj and mpcObj:IsValid()) .. " (" .. Config.INTERNAL.MPC_PATH .. ")")
         log("[RT][diag] RenderTarget=" .. tostring(rtObj and rtObj:IsValid()) .. " (" .. Config.INTERNAL.RT_PATH .. ")")
+        log("[RT][diag] WindowRT=" .. tostring(infoObj and infoObj:IsValid()) .. " (" .. Config.INTERNAL.RT_INFO_PATH .. ")")
         log("[RT][diag] BrushTexture=" .. tostring(brushObj and brushObj:IsValid()) .. " (" .. Config.INTERNAL.RT_BRUSH_PATH .. ")")
     end
     return ok
@@ -134,44 +145,12 @@ end
 local isBuildActor = Util.isBuildActor
 
 local function actorBox(a)
-    local cx, cy, yaw = nil, nil, 0.0
-    pcall(function()
-        local l = a:K2_GetActorLocation()
-        cx, cy = l.X, l.Y
-    end)
-    pcall(function()
-        local r = a:K2_GetActorRotation()
-        if r and r.Yaw then yaw = r.Yaw end
-    end)
-
-    local hx, hy
-    pcall(function()
-        local box = a.CheckOverlapCollision
-        if box and box:IsValid() then
-            local ext = box.BoxExtent
-            if ext and ext.X then hx, hy = math.abs(ext.X), math.abs(ext.Y) end
-            local bl = box:K2_GetComponentLocation()
-            if bl and bl.X then cx, cy = bl.X, bl.Y end
-        end
-    end)
-    if hx and hx > 1 and cx then
-        return cx, cy, hx, hy, yaw
-    end
-
-    local ox, oy, ex, ey
-    local ok = pcall(function()
-        local origin, extent = {}, {}
-        a:GetActorBounds(false, origin, extent)
-        if origin.X and extent.X then
-            ox, oy = origin.X, origin.Y
-            ex, ey = math.abs(extent.X), math.abs(extent.Y)
-        end
-    end)
-    if ok and ox and ex and ex > 1 then return ox, oy, ex, ey, 0.0 end
-
-    local h = Settings.get("MPC_BUILDING_HALFSIZE") or 150.0
-    return cx or 0.0, cy or 0.0, h, h, 0.0
+    local cx, cy, hx, hy, yaw, _, tri = Util.buildFootprint(a)
+    return cx, cy, hx, hy, yaw, tri
 end
+
+local TRI_STRIP_UU = 25.0
+local SOLID_UV0, SOLID_UVS = { X = 0.4, Y = 0.4 }, { X = 0.2, Y = 0.2 }
 
 local function runGameThread(fn)
     if type(ExecuteInGameThread) == "function" then
@@ -181,15 +160,23 @@ local function runGameThread(fn)
     end
 end
 
-local function writeWindowToMpc(wc, minx, miny, size)
+local function writeWindow(wc, minx, miny, size)
     runGameThread(function()
-        pcall(function()
-            kml:SetVectorParameterValue(wc, mpcObj, FName(Config.INTERNAL.MPC_RTORIGIN_PARAM),
-                { R = minx, G = miny, B = 0.0, A = 0.0 })
-        end)
-        pcall(function()
-            kml:SetScalarParameterValue(wc, mpcObj, FName(Config.INTERNAL.MPC_RTSIZE_PARAM), size)
-        end)
+        if not (wc and wc:IsValid()) then return end
+        if mpcObj and mpcObj:IsValid() and kml and kml:IsValid() then
+            pcall(function()
+                kml:SetVectorParameterValue(wc, mpcObj, FName(Config.INTERNAL.MPC_RTORIGIN_PARAM),
+                    { R = minx, G = miny, B = 0.0, A = 0.0 })
+            end)
+            pcall(function()
+                kml:SetScalarParameterValue(wc, mpcObj, FName(Config.INTERNAL.MPC_RTSIZE_PARAM), size)
+            end)
+        end
+        if infoObj and infoObj:IsValid() and krl and krl:IsValid() then
+            pcall(function()
+                krl:ClearRenderTarget2D(wc, infoObj, { R = minx, G = miny, B = size, A = 1.0 })
+            end)
+        end
     end)
 end
 
@@ -228,13 +215,28 @@ local function drawStamps(wc, minx, miny, size, stamps)
     end
 
     local maxx, maxy = minx + size, miny + size
-    local drawn = 0
+    local drawn, tris = 0, 0
     local rotSign = Settings.get("RT_STAMP_ROT_SIGN") or 1.0
     for _, f in ipairs(stamps) do
         local okDraw, errDraw = pcall(function()
             local cx, cy, hx, hy, yaw = f.cx, f.cy, f.hx, f.hy, f.yaw
             local rr = math.max(hx, hy) + pad
             if cx + rr < minx or cx - rr > maxx or cy + rr < miny or cy - rr > maxy then
+                return
+            end
+            if f.tri then
+                for _, s in ipairs(Util.triStrips(f.tri, pad, TRI_STRIP_UU)) do
+                    local sw, sh = s.w * scale + 1.0, s.h * scale
+                    Canvas:K2_DrawTexture(
+                        brushObj,
+                        { X = (s.cx - minx) * scale - sw * 0.5, Y = (s.cy - miny) * scale - sh * 0.5 },
+                        { X = sw, Y = sh },
+                        SOLID_UV0, SOLID_UVS,
+                        { R = 1.0, G = 1.0, B = 1.0, A = 1.0 },
+                        BLEND_ADDITIVE, yaw * rotSign, { X = 0.5, Y = 0.5 })
+                end
+                drawn = drawn + 1
+                tris = tris + 1
                 return
             end
             local pw = (2 * hx + 2 * pad) * scale
@@ -262,20 +264,68 @@ local function drawStamps(wc, minx, miny, size, stamps)
         endErrOnce = true
         log("[RT][end] EndDrawCanvasToRenderTarget error: " .. tostring(errEnd))
     end
-    log(string.format("[RT] stamps drawn: %d (window %.0f uu @ %.0f,%.0f)",
-        drawn, size, minx + size * 0.5, miny + size * 0.5))
+    log(string.format("[RT] stamps drawn: %d, triangles %d (window %.0f uu @ %.0f,%.0f)",
+        drawn, tris, size, minx + size * 0.5, miny + size * 0.5))
   end)
 end
 
+local optOutSet
+local optOutLogged = {}
+
+local function optOutClasses()
+    if not optOutSet then
+        optOutSet = {}
+        for _, n in ipairs(Config.INTERNAL.MASK_OPTOUT_BUILDINGS or {}) do optOutSet[n] = true end
+    end
+    return optOutSet
+end
+
+local function meshComponentsOf(a)
+    local out = {}
+    pcall(function()
+        local c = a.StaticMesh
+        if c and c:IsValid() then out[1] = c end
+    end)
+    if #out > 0 then return out end
+    pcall(function()
+        local cls = StaticFindObject("/Script/Engine.StaticMeshComponent")
+        if not (cls and cls:IsValid()) then return end
+        local arr = a:K2_GetComponentsByClass(cls)
+        arr:ForEach(function(_, e)
+            local c = e:get()
+            if c and c:IsValid() then out[#out + 1] = c end
+        end)
+    end)
+    return out
+end
+
+function Mpc.applyOptOut(a)
+    local ok, name = pcall(Util.buildClassName, a)
+    if not ok or not name or not optOutClasses()[name] then return end
+    local idx = Config.INTERNAL.MASK_OPTOUT_CPD_INDEX
+    local set = 0
+    for _, c in ipairs(meshComponentsOf(a)) do
+        if pcall(function() c:SetCustomPrimitiveDataFloat(idx, 1.0) end) then set = set + 1 end
+    end
+    if not optOutLogged[name] then
+        optOutLogged[name] = true
+        log(string.format("[RT] mask opt-out: %s, %d component(s)", name, set))
+    end
+end
+
 local function refreshFootprints()
-    local list = FindAllOf(Config.INTERNAL.NOTIFY_CLASS) or {}
+    local short = Config.INTERNAL.NOTIFY_CLASS_SHORT
+    local list = (short ~= "" and FindAllOf(short)) or {}
+    if #list == 0 then list = FindAllOf(Config.INTERNAL.NOTIFY_CLASS) or {} end
     if #list == 0 then list = FindAllOf("Actor") or {} end
     local fp = {}
     for _, a in ipairs(list) do
         pcall(function()
             if not isBuildActor(a) then return end
-            local cx, cy, hx, hy, yaw = actorBox(a)
-            fp[#fp + 1] = { cx = cx, cy = cy, hx = hx, hy = hy, yaw = yaw }
+            Mpc.applyOptOut(a)
+            if Util.isExcludedBuilding(a) then return end
+            local cx, cy, hx, hy, yaw, tri = actorBox(a)
+            fp[#fp + 1] = { cx = cx, cy = cy, hx = hx, hy = hy, yaw = yaw, tri = tri }
         end)
     end
     footprints = fp
@@ -309,7 +359,7 @@ local function redrawAt(cx, cy)
     if not wc then return end
     local size = Settings.get("RT_WORLD_SIZE")
     local minx, miny = cx - size * 0.5, cy - size * 0.5
-    writeWindowToMpc(wc, minx, miny, size)
+    writeWindow(wc, minx, miny, size)
     drawStamps(wc, minx, miny, size, footprints)
     winCX, winCY = cx, cy
     haveWindow = true
@@ -354,7 +404,7 @@ function Mpc.windowCenter()
 end
 
 function Mpc.reset()
-    kml, mpcObj, krl, rtObj, brushObj, gps = nil, nil, nil, nil, nil, nil
+    kml, mpcObj, krl, rtObj, brushObj, gps, infoObj = nil, nil, nil, nil, nil, nil, nil
     diagOnce = false
     resolvedOnce = false
     drawErrOnce = false

@@ -98,26 +98,120 @@ local function collectIndicesInRadius(hism, center, radius)
     return indices
 end
 
-function Foliage.removeAround(center, radius)
-    local removed = 0
+local transformErrOnce = false
+local function instanceXY(hism, idx)
+    local x, y
+    local ok, err = pcall(function()
+        local t = {}
+        local _, r2 = hism:GetInstanceTransform(idx, t, true)
+        local tr = t.Translation
+        if not (tr and tr.X) and (type(r2) == "table" or type(r2) == "userdata") then
+            tr = r2.Translation
+        end
+        if tr and tr.X then x, y = tr.X, tr.Y end
+    end)
+    if not x and not transformErrOnce then
+        transformErrOnce = true
+        log("[tri] GetInstanceTransform unreadable - triangle filter off, circle used ("
+            .. tostring(ok and "no Translation" or err) .. ")")
+    end
+    return x, y
+end
+
+local function filterTriangle(hism, indices, tri, pad)
+    local out = {}
+    for _, idx in ipairs(indices) do
+        local x, y = instanceXY(hism, idx)
+        if not x or Util.triContains(tri, x, y, pad) then out[#out + 1] = idx end
+    end
+    return out
+end
+
+local lastComponentEditMs = {}
+
+local function componentKey(hism)
+    local ok, k = pcall(function() return hism:GetFullName() end)
+    return ok and k or nil
+end
+
+function Foliage.resetEditCooldowns()
+    lastComponentEditMs = {}
+end
+
+local function meshNameOf(hism)
+    local name = "?"
+    pcall(function() name = hism.StaticMesh:GetFName():ToString() end)
+    return name
+end
+
+function Foliage.removeAroundBatch(areas)
+    local perKey, deferred = {}, {}
+    for _, a in ipairs(areas) do perKey[a.key] = 0 end
+
+    local cooldown = Settings.get("COMPONENT_EDIT_COOLDOWN_MS") or 0
+    local now = nowMs()
+
     for _, hism in ipairs(getFoliageComponents()) do
         if hism:IsValid() then
-            local indices = collectIndicesInRadius(hism, center, radius)
-            local cnt = #indices
-            if cnt > 0 then
-                local okBatch = pcall(function() hism:RemoveInstances(indices) end)
-                if okBatch then
-                    removed = removed + cnt
-                else
+            local ckey = cooldown > 0 and componentKey(hism) or nil
+            local last = ckey and lastComponentEditMs[ckey]
+            local cooling = last and (now - last) < cooldown
+
+            local union, unionCount = {}, 0
+            local hitKeys = {}
+            for _, a in ipairs(areas) do
+                local indices = collectIndicesInRadius(hism, a.center, a.radius)
+                if a.tri and #indices > 0 then
+                    indices = filterTriangle(hism, indices, a.tri, a.pad)
+                end
+                if #indices > 0 then
+                    hitKeys[#hitKeys + 1] = { key = a.key, n = #indices }
                     for _, idx in ipairs(indices) do
-                        pcall(function() hism:RemoveInstance(idx) end)
-                        removed = removed + 1
+                        if not union[idx] then
+                            union[idx] = true
+                            unionCount = unionCount + 1
+                        end
+                    end
+                end
+            end
+
+            if unionCount > 0 then
+                if cooling then
+                    for _, h in ipairs(hitKeys) do deferred[h.key] = true end
+                else
+                    local list = {}
+                    for idx in pairs(union) do list[#list + 1] = idx end
+                    table.sort(list, function(x, y) return x > y end)
+
+                    local okBefore, countBefore = pcall(function() return hism:GetInstanceCount() end)
+
+                    local okBatch = pcall(function() hism:RemoveInstances(list) end)
+                    if not okBatch then
+                        for _, idx in ipairs(list) do
+                            pcall(function() hism:RemoveInstance(idx) end)
+                        end
+                    end
+                    if ckey then lastComponentEditMs[ckey] = nowMs() end
+
+                    for _, h in ipairs(hitKeys) do
+                        perKey[h.key] = (perKey[h.key] or 0) + h.n
+                    end
+
+                    local okAfter, countAfter = pcall(function() return hism:GetInstanceCount() end)
+                    if okBefore and okAfter and type(countBefore) == "number"
+                            and type(countAfter) == "number" then
+                        local actual = countBefore - countAfter
+                        if actual ~= unionCount then
+                            log(string.format("[verify] MISMATCH mesh=%s asked=%d removed=%d (count %d -> %d)",
+                                meshNameOf(hism), unionCount, actual, countBefore, countAfter))
+                        end
                     end
                 end
             end
         end
     end
-    return removed
+
+    return perKey, deferred
 end
 
 return Foliage
