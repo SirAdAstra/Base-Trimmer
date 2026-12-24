@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1 — 2026-12-24
+
+- Fixed: regular fps drops every couple of seconds while standing still (thanks for the reports!).
+- Fixed: the grass mask could stay missing after entering the world.
+
 ## 1.3 — 2026-12-08
 
 - Added: in-game settings menu (English and Russian). Requires [Mod Options Framework](https://steamcommunity.com/sharedfiles/filedetails/?id=3771664251) — optional, without it the mod works as before from `config.lua`.

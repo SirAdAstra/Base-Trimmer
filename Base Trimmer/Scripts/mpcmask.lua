@@ -14,8 +14,15 @@ local winCX, winCY
 local haveWindow = false
 local footprints = {}
 local active = true
+local ctrlObj
+local rebuildWanted = false
+local nextSearchMs = 0
+local searchDelayMs = 0
 
 local BLEND_ADDITIVE = 3
+local SEARCH_DELAY_MIN_MS = 2000
+local SEARCH_DELAY_MAX_MS = 60000
+local RECENTER_FRACTION = 0.05
 
 local log = Util.log
 
@@ -39,7 +46,16 @@ local function ensureLoaded(fullPath)
     end)
 end
 
-local function resolve()
+local function alive(o) return o and o:IsValid() end
+
+local function nowMs() return os.clock() * 1000 end
+
+local function assetsReady()
+    return alive(kml) and alive(krl) and (alive(mpcObj) or alive(infoObj))
+        and alive(rtObj) and alive(brushObj)
+end
+
+local function searchAssets()
     if not kml or not kml:IsValid() then
         kml = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
     end
@@ -110,8 +126,25 @@ local function resolve()
     return ok
 end
 
+local function resolve()
+    if assetsReady() and alive(mpcObj) and alive(infoObj) then return true end
+    local now = nowMs()
+    if now < nextSearchMs then return assetsReady() end
+    local ok = searchAssets()
+    if ok and alive(mpcObj) and alive(infoObj) then
+        nextSearchMs, searchDelayMs = 0, 0
+    else
+        searchDelayMs = math.min(math.max(searchDelayMs * 2, SEARCH_DELAY_MIN_MS), SEARCH_DELAY_MAX_MS)
+        nextSearchMs = now + searchDelayMs
+    end
+    return ok
+end
+
 local function localPawn()
-    local ctx = FindFirstOf("PlayerController") or FindFirstOf("PalPlayerCharacter")
+    if not alive(ctrlObj) then
+        ctrlObj = FindFirstOf("PlayerController") or FindFirstOf("PalPlayerCharacter")
+    end
+    local ctx = ctrlObj
     if ctx and ctx:IsValid() then
         if not gps or not gps:IsValid() then
             gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
@@ -122,6 +155,7 @@ local function localPawn()
             if pawn and pawn:IsValid() then return pawn end
         end
     end
+    ctrlObj = nil
     local pc = FindFirstOf("PalPlayerCharacter")
     if pc and pc:IsValid() then return pc end
     return nil
@@ -341,6 +375,9 @@ local function needRedraw(px, py, size)
         end
         return false
     end
+    local dx, dy = px - winCX, py - winCY
+    local minMove = size * RECENTER_FRACTION
+    if dx * dx + dy * dy < minMove * minMove then return false end
     local wmnx, wmny = winCX - half, winCY - half
     local wmxx, wmxy = winCX + half, winCY + half
     for _, f in ipairs(footprints) do
@@ -368,11 +405,13 @@ end
 function Mpc.rebuild()
     if not Settings.get("MPC_MASK_ENABLED") or not active then return end
     local ok, err = pcall(function()
+        rebuildWanted = true
         if not resolve() then return end
-        refreshFootprints()
         local px, py = playerXY()
         if not px then return end
+        refreshFootprints()
         redrawAt(px, py)
+        rebuildWanted = false
     end)
     if not ok then log("[RT] error: " .. tostring(err)) end
 end
@@ -383,6 +422,10 @@ function Mpc.tick()
         if not resolve() then return end
         local px, py = playerXY()
         if not px then return end
+        if rebuildWanted then
+            Mpc.rebuild()
+            return
+        end
         local size = Settings.get("RT_WORLD_SIZE")
         if needRedraw(px, py, size) then
             redrawAt(px, py)
@@ -405,6 +448,9 @@ end
 
 function Mpc.reset()
     kml, mpcObj, krl, rtObj, brushObj, gps, infoObj = nil, nil, nil, nil, nil, nil, nil
+    ctrlObj = nil
+    rebuildWanted = false
+    nextSearchMs, searchDelayMs = 0, 0
     diagOnce = false
     resolvedOnce = false
     drawErrOnce = false

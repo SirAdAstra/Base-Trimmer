@@ -7,7 +7,7 @@ Config.USER     = {}
 -- INTERNAL: game class and asset paths. Do not change.
 -- ============================================================
 
-Config.INTERNAL.VERSION = "1.3.0"
+Config.INTERNAL.VERSION = "1.3.1"
 
 Config.INTERNAL.BUILD_PATH_MATCH  = "/Pal/Blueprint/MapObject/BuildObject/"
 Config.INTERNAL.BUILD_CLASS_PREFIX = "BP_BuildObject"
