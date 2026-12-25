@@ -70,19 +70,69 @@ local function isBuildClassPath(full)
     return true
 end
 
-function Util.isBuildActor(actor)
-    if not actor or not actor:IsValid() then return false end
-    local cls = actor:GetClass()
-    if not cls or not cls:IsValid() then return false end
-    local isBuild = isBuildClassPath(cls:GetFullName())
-    if isBuild and Settings.get("LOG_BUILDING_CLASSES") then
-        local name = Util.buildClassName(actor)
-        if name and not loggedBuildClasses[name] then
-            loggedBuildClasses[name] = true
-            Util.log("[exclude] class=" .. name .. " group=" .. tostring(BuildGroups[name] or "-"))
-        end
+local classCache, actorCache = {}, {}
+
+function Util.resetCaches()
+    classCache, actorCache = {}, {}
+end
+
+local function addressOf(o)
+    local ok, a = pcall(function() return o:GetAddress() end)
+    if ok and a then return a end
+    return nil
+end
+
+local function classInfo(cls)
+    local caddr = addressOf(cls)
+    local c = caddr and classCache[caddr]
+    if c then return c, caddr end
+    local okFull, full = pcall(function() return cls:GetFullName() end)
+    c = { build = okFull and isBuildClassPath(full) or false }
+    if c.build then
+        local ok, n = pcall(function() return cls:GetFName():ToString() end)
+        if ok and n then c.name = (n:gsub("_C$", "")) end
     end
-    return isBuild
+    if caddr then classCache[caddr] = c end
+    return c, caddr
+end
+
+function Util.buildInfo(actor)
+    if not actor or not actor:IsValid() then return nil end
+    local cls = actor:GetClass()
+    if not cls or not cls:IsValid() then return nil end
+    local c, caddr = classInfo(cls)
+    local addr = addressOf(actor)
+    local okLoc, loc = pcall(function() return actor:K2_GetActorLocation() end)
+    local x, y, z
+    if okLoc and loc then x, y, z = loc.X, loc.Y, loc.Z end
+    local e = addr and caddr and actorCache[addr]
+    if e and e.cls == caddr and x and e.x and math.abs(e.x - x) < 1 and math.abs(e.y - y) < 1 then
+        return e
+    end
+    e = { cls = caddr, build = c.build, name = c.name, x = x, y = y, z = z }
+    if addr and caddr and x then actorCache[addr] = e end
+    return e
+end
+
+function Util.keyOf(actor, e)
+    if not e.key then
+        local ok, k = pcall(function() return actor:GetFullName() end)
+        if ok then e.key = k end
+    end
+    return e.key
+end
+
+function Util.isBuildActor(actor)
+    return Util.isBuildInfo(Util.buildInfo(actor))
+end
+
+function Util.isBuildInfo(e)
+    if not e or not e.build then return false end
+    if e.name and Settings.get("LOG_BUILDING_CLASSES") and not loggedBuildClasses[e.name] then
+        loggedBuildClasses[e.name] = true
+        Util.log("[exclude] class=" .. e.name .. " group=" .. tostring(BuildGroups[e.name] or "-"))
+    end
+    return true
 end
 
 local excludeTextSrc, excludeTextList = nil, {}
@@ -99,7 +149,11 @@ local function excludeTextEntries()
 end
 
 function Util.isExcludedBuilding(actor)
-    local name = Util.buildClassName(actor)
+    local e = Util.buildInfo(actor)
+    return Util.isExcludedName(e and e.name)
+end
+
+function Util.isExcludedName(name)
     if not name then return false end
     local g = BuildGroups[name]
     if g and Settings.get("TRIM_" .. g:upper()) == false then return true end
@@ -156,6 +210,22 @@ function Util.triStrips(t, pad, step)
         end
     end
     return out
+end
+
+local PIVOT_TRIES = 3
+
+function Util.footprintOf(a, e, useLast)
+    e = e or Util.buildInfo(a)
+    if e and (e.fp or (useLast and e.lastFp)) then return e.fp or e.lastFp end
+    local cx, cy, hx, hy, yaw, source, tri = Util.buildFootprint(a)
+    local fp = { cx = cx, cy = cy, hx = hx, hy = hy, yaw = yaw, source = source, tri = tri,
+                 key = e and Util.keyOf(a, e) }
+    if e then
+        e.lastFp = fp
+        e.fpTries = (e.fpTries or 0) + 1
+        if source ~= "pivot" or e.fpTries >= PIVOT_TRIES then e.fp = fp end
+    end
+    return fp
 end
 
 function Util.buildFootprint(a)

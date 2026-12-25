@@ -1,6 +1,14 @@
 # Changelog
 
-## 1.3.1 — 2026-12-24
+## 1.3.2 — 2026-12-25
+
+- Fixed: stutters near bases and regular fps drops, both standing still and on the move (thanks for the reports!).
+- Fixed: the mod could mistake ruins and village houses near your base for grass and remove their walls. If that happened to you, re-enter the world and they come back.
+- Fixed: the grass mask could stay missing after entering the world.
+- Improved: grass is cleared faster after you load into a large base.
+- Changed: ash trees and ivy on ruins next to buildings are no longer removed.
+
+## 1.3.1 — 2026-12-24 (GitHub only)
 
 - Fixed: regular fps drops every couple of seconds while standing still (thanks for the reports!).
 - Fixed: the grass mask could stay missing after entering the world.

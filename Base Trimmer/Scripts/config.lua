@@ -7,13 +7,11 @@ Config.USER     = {}
 -- INTERNAL: game class and asset paths. Do not change.
 -- ============================================================
 
-Config.INTERNAL.VERSION = "1.3.1"
+Config.INTERNAL.VERSION = "1.3.2"
 
 Config.INTERNAL.BUILD_PATH_MATCH  = "/Pal/Blueprint/MapObject/BuildObject/"
 Config.INTERNAL.BUILD_CLASS_PREFIX = "BP_BuildObject"
 Config.INTERNAL.BUILD_CLASS_SKIP   = { "MultiProductVisualActor" }
-
-Config.INTERNAL.NOTIFY_CLASS = "/Script/Pal.PalBuildObject"
 
 Config.INTERNAL.NOTIFY_CLASS_SHORT = "PalBuildObject"
 
@@ -31,6 +29,12 @@ Config.INTERNAL.RT_PATH       = "/Game/Pal/Material/Stage/bush_grass/b00/RT_Foli
 Config.INTERNAL.RT_INFO_PATH  = "/Game/Pal/Material/Stage/bush_grass/b00/RT_FoliageMaskInfo.RT_FoliageMaskInfo"
 Config.INTERNAL.RT_BRUSH_PATH = "/Game/Pal/Material/Stage/bush_grass/b00/T_StampBrush.T_StampBrush"
 Config.INTERNAL.RT_RESOLUTION = 2048
+
+Config.INTERNAL.MESH_NAME_AFTER = { "lodenfel_" }
+Config.INTERNAL.MESH_NEVER = {
+    "building", "house", "statue", "golem", "mountain", "skillfruit",
+    "flowerpot", "arrangement", "foritem", "mushroom_tree",
+}
 
 Config.INTERNAL.MASK_OPTOUT_CPD_INDEX = 7
 Config.INTERNAL.MASK_OPTOUT_BUILDINGS = {
@@ -105,10 +109,10 @@ Config.USER.MAX_ZERO_ATTEMPTS = 5       -- retries for a building where no grass
 -- Raise it if grass stops updating on screen; lower it if clearing is slow.
 Config.USER.COMPONENT_EDIT_COOLDOWN_MS = 2000
 
--- Processing speed: up to BATCH_SIZE buildings every THROTTLE_MS.
--- Lower BATCH_SIZE if the game stutters while grass is being cleared.
+-- How often to check for buildings waiting to be cleared, and how many
+-- neighbouring buildings are handled together.
 Config.USER.THROTTLE_MS = 500
-Config.USER.BATCH_SIZE  = 8
+Config.USER.BATCH_SIZE  = 32
 
 -- Teleport / fast travel: a jump longer than TELEPORT_DIST triggers a new
 -- sweep after TELEPORT_DELAY_MS.
