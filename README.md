@@ -64,6 +64,8 @@
    (it contains the grass-mask pak; without it lavender and tall grass stay under your buildings).
 3. Launch the game and enjoy a tidy base!
 
+> Also on [Nexus Mods](https://www.nexusmods.com/palworld/mods/6188).
+>
 > Installing from Steam Workshop instead? Just **Subscribe** and enable both
 > **UE4SS** and **Base Trimmer** in **Options → Mod Management**.
 
